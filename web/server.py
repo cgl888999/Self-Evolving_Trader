@@ -32,7 +32,7 @@ except Exception:         # noqa: BLE001 —— 导入期的任何异常都只�
     mt5_trade = None
 
 TRADE_UNAVAILABLE = "交易模块未就绪"
-ACCOUNT_TTL = 3.0         # /api/state 每秒都被轮询，账户信息缓存 3 秒，别每次打终端
+ACCOUNT_TTL = 1.0         # 和 /api/state 的 1 秒轮询对齐；再长会和 MT5 终端显示对不上
 
 STATIC = Path(__file__).resolve().parent / "static"
 BINANCE_GUIDE = STATIC / "binance-guide"
@@ -142,6 +142,17 @@ def _trade_snapshot(market_id: str | None = None) -> dict:
     # 逐市场开关由 LiveEngine 持有（trade_market_on），默认打开
     market_on = bool(getattr(_market_target(market_id), "trade_market_on", True))
     data = {"enabled": enabled, "risk_pct": risk_pct, "market_on": market_on}
+    # 当前品种的最小手/步长：直接读 MT5 的合约规格，读不到就不给（页面显示"—"）
+    target = _market_target(market_id)
+    if mt5_trade is not None and getattr(target, "source", "") == "mt5":
+        try:
+            spec = mt5_trade.symbol_spec(getattr(target, "symbol", "")) or {}
+            if spec.get("vol_min"):
+                data["min_lot"] = float(spec["vol_min"])
+            if spec.get("vol_step"):
+                data["lot_step"] = float(spec["vol_step"])
+        except Exception:               # noqa: BLE001 —— 规格读不到不影响开关本身
+            pass
     if error:
         data["error"] = error
     return data

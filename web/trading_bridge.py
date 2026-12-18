@@ -389,7 +389,9 @@ class TradingBridge:
 
     def _close_half(self, cur):
         spec = mt5_trade.symbol_spec(self.engine.symbol) or {}
+        # 最小手和步长都取券商的；取不到才退回 0.01
         step = float(spec.get("vol_step") or 0.01)
+        min_lot = float(spec.get("vol_min") or step or 0.01)
         # 先用券商真实手数校准：上一次部分平仓可能超时但其实已经成交了
         live = [p for p in self._live_positions() if p["ticket"] == cur["ticket"]]
         if not live:
@@ -403,8 +405,9 @@ class TradingBridge:
             return
         half = math.floor((volume / 2.0) / step + 1e-9) * step
         half = round(half, 8)
-        if half < step - 1e-9:
-            self._say("手数不足最小手，无法执行 TP1 半仓，剩余仓位继续持有到 TP2")
+        if half < min_lot - 1e-9:
+            self._say(f"半仓 {half:g} 手低于券商最小手 {min_lot:g}，无法执行 TP1 半仓，"
+                      f"剩余仓位继续持有到 TP2")
             with self._lock:
                 self._pos["half_done"] = True     # 记成已处理，避免每轮重试
             return

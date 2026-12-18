@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Orbitron:wght@500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=29" />
+  <link rel="stylesheet" href="/static/style.css?v=35" />
   <script src="/static/vendor/lightweight-charts.js"></script>
 </head>
 <body>
@@ -82,12 +82,11 @@
           </span>
           <span class="acct-line">
             <span class="acct-k">余额</span><b id="acctBalance">—</b>
-            <span class="acct-dot">·</span><span class="acct-k">可用</span><b id="acctFree">—</b>
+            <span class="acct-dot">·</span><span class="acct-k">净值</span><b id="acctEquity">—</b>
+            <b id="acctFloat" class="acct-float"></b>
           </span>
         </div>
         <span class="live-badge" id="liveBadge" hidden>实盘下单中</span>
-        <button class="icon-btn analyze-btn" id="analyzeBtn"
-                title="立即分析一次：等同最近这根 K 线刚收盘，走完全相同的决策流程">立即分析</button>
         <button class="ai-pill" id="aiPill" title="点击暂停 / 继续 AI">
           <i class="ai-dot"></i>
           <span class="ai-main" id="aiMain">连接中</span>
@@ -135,6 +134,10 @@
               <span class="lg-vp" id="lgVp"><i style="--c:#a78bfa"></i>成交量分布</span>
             </div>
             <div class="ph-actions">
+              <button class="icon-btn analyze-btn" id="analyzeBtn"
+                      title="立即分析一次：等同最近这根 K 线刚收盘，走完全相同的决策流程">
+                <svg viewBox="0 0 24 24"><path d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg>立即分析
+              </button>
               <button class="icon-btn" id="fitBtn" title="回到最新一根">
                 <svg viewBox="0 0 24 24"><path d="M5 12h11"/><path d="m12 7 5 5-5 5"/><path d="M20 5v14"/></svg>最新
               </button>
@@ -150,7 +153,7 @@
           </div>
         </div>
 
-        <div class="panel chart-panel h1-panel" id="h1Panel">
+        <div class="panel chart-panel h1-panel folded" id="h1Panel">
           <span class="hud tl"></span><span class="hud tr"></span><span class="hud bl"></span><span class="hud br"></span>
           <div class="panel-head">
             <div class="ph-title"><span class="ph-tag ph-tag-2" id="highTag">H1</span><span id="h1Title">成交量</span></div>
@@ -273,18 +276,9 @@
       <a class="icon-btn assist-register" id="feedCloudGuide" href="/static/cloud-guide/index.html" target="_blank" rel="noopener noreferrer">使用云服务器</a>
     </div>
   </dialog>
-  <dialog class="assist-dialog" id="tokenGuideDialog" aria-labelledby="tokenGuideTitle">
-    <h2 id="tokenGuideTitle">获取无限分析 Token 方法</h2>
-    <p>可联系作者本人，QQ：<strong>564020069</strong>，也就是群管理员“远程部署-咨询请付费”</p>
-    <p>付费<strong>49元</strong>后即可获得该项目的无限Token白嫖方法</p>
-    <p>可以无限使用可用模型进行无限次数分析</p>
-    <form method="dialog" class="assist-dialog-actions">
-      <button type="submit" class="icon-btn assist-primary" autofocus>知道了</button>
-    </form>
-  </dialog>
   <div class="toast" id="toast"></div>
 
   <script src="/static/bg.js?v=1"></script>
-  <script src="/static/app.js?v=69"></script>
+  <script src="/static/app.js?v=78"></script>
 </body>
 </html>

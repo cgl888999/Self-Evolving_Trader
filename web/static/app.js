@@ -524,6 +524,14 @@
     if (done) done($("confirmDialog").returnValue === "ok");
   });
 
+  // 方向标签：有持仓/挂单才显示，空仓不显示
+  function dirChip(m) {
+    const side = m.position ? m.position_side : (m.pending ? m.pending_side : null);
+    if (side !== "buy" && side !== "sell") return "";
+    const buy = side === "buy";
+    return `<em class="dir-chip ${buy ? "dir-buy" : "dir-sell"}" title="${buy ? "多" : "空"}">${buy ? "多" : "空"}</em>`;
+  }
+
   function renderMarkets(data) {
     marketData = data;
     const list = $('marketList');
@@ -547,7 +555,7 @@
       const name = `${sourceNames[m.source] || m.source} · ${m.symbol} · ${m.interval}`;
       pick.title = `${name} · ${m.error || phase}${m.last_action ? ' · 最近：' + (ACT[m.last_action] || m.last_action) : ''}`;
       pick.innerHTML = `<span><b>${esc(m.symbol)}</b>${esc(m.interval)}</span>
-        <span><strong>${esc(price)}</strong><small class="${m.position ? 'watch-pos' : m.pending ? 'watch-order' : 'watch-flat'}">${m.position ? '持仓' : m.pending ? '挂单' : '空仓'}</small></span>
+        <span><strong>${esc(price)}</strong>${dirChip(m)}<small class="${m.position ? 'watch-pos' : m.pending ? 'watch-order' : 'watch-flat'}">${m.position ? '持仓' : m.pending ? '挂单' : '空仓'}</small></span>
         <span><i class="${m.error ? 'watch-fail' : ''}">${esc(phase)}</i><small>${esc(sourceNames[m.source] || m.source)}</small></span>`;
       remove.disabled = data.markets.length <= 1;
       remove.title = remove.disabled ? '至少保留一个市场' : `移除 ${name}`;
@@ -840,7 +848,8 @@
 
   function setAi({ main, sub, cls = "", err, busy = false }) {
     const analyze = $("analyzeBtn");
-    if (analyze) analyze.disabled = !!busy || !!err;
+    // 只在"AI 正在思考"时禁用；出错后要能再点一次重试
+    if (analyze) analyze.disabled = !!busy;
     const pill = $("aiPill");
     pill.className = "ai-pill " + (err ? "err" : cls);
     $("aiMain").textContent = err ? "连接异常" : main;
@@ -870,7 +879,7 @@
     const box = $("acctBox"), badge = $("liveBadge");
     if (!box || !badge) return;
     const a = (s && s.account) || {}, t = (s && s.trading) || {};
-    const sig = JSON.stringify([a.login, a.server, a.balance, a.margin_free, a.currency,
+    const sig = JSON.stringify([a.login, a.server, a.balance, a.equity, a.margin_free, a.currency,
                                 a.connected, a.error, t.enabled, t.market_on]);
     if (sig === acctSig) return;
     acctSig = sig;
@@ -878,11 +887,26 @@
     $("acctLogin").textContent = a.login ? String(a.login) : "—";
     $("acctServer").textContent = online ? (a.server || "已连接") : (a.error || "未连接");
     $("acctBalance").textContent = online ? money(a.balance, a.currency) : "—";
-    $("acctFree").textContent = online ? money(a.margin_free) : "—";
+    $("acctEquity").textContent = online ? money(a.equity) : "—";
+    // 净值后面跟浮动盈亏：浮盈绿、浮亏红
+    const floatEl = $("acctFloat");
+    if (online && a.balance != null && a.equity != null) {
+      const pnl = Number(a.equity) - Number(a.balance);
+      const zero = Math.abs(pnl) < 0.005;
+      floatEl.textContent = zero ? "(0.00)" : `(${pnl > 0 ? "+" : ""}${pnl.toFixed(2)})`;
+      floatEl.className = "acct-float " + (zero ? "acct-flat" : (pnl > 0 ? "acct-up" : "acct-down"));
+      floatEl.title = `浮动盈亏 = 净值 ${money(a.equity)} − 余额 ${money(a.balance)} = ${pnl.toFixed(2)}`
+        + `${pnl > 0 ? "（浮盈）" : pnl < 0 ? "（浮亏）" : ""}`;
+    } else {
+      floatEl.textContent = "";
+      floatEl.className = "acct-float";
+      floatEl.title = "";
+    }
     box.classList.toggle("off", !online);
     box.title = online
       ? `账户 ${a.login ?? "—"} · ${a.server || ""}${a.company ? " · " + a.company : ""}\n`
-        + `余额 ${money(a.balance, a.currency)} · 净值 ${money(a.equity)} · 可用 ${money(a.margin_free)}`
+        + `余额 ${money(a.balance, a.currency)} · 净值 ${money(a.equity)} · 可用 ${money(a.margin_free)}\n`
+        + `浮动盈亏 ${(Number(a.equity) - Number(a.balance)).toFixed(2)}`
         + `${a.leverage ? " · 杠杆 1:" + a.leverage : ""}`
       : (a.error || "交易终端未连接");
     // 风险可见：全局开关打开时顶栏常驻红色标记；本市场停单时降级为琥珀色提示
@@ -976,7 +1000,18 @@
     }
     const d = s.last_decision;
     if (d) {
-      h += `<div class="card"><div class="card-h"><span class="card-t">DECISION · 最新决策</span>
+      // 最新决策可能已经失效（被撤、被券商拒单、已成交离场）：和当前状态对一下再标注
+      const placeAction = d.action === "place_stop" || d.action === "place_limit";
+      const stillPending = placeAction && s.pending
+        && s.pending.side === d.side
+        && Math.abs(Number(s.pending.entry ?? 0) - Number(d.entry ?? 0)) < 1e-6;
+      const filledPosition = placeAction && s.position && s.position.side === d.side
+        && Math.abs(Number(s.position.entry ?? 0) - Number(d.entry ?? 0)) < 1e-6;
+      const stale = placeAction && !stillPending && !filledPosition;
+      const staleTag = stale
+        ? `<span class="dead-chip" title="这笔挂单已被撤销、被券商拒单，或已成交离场；当前状态见「持仓」页">已失效</span>` : "";
+      h += `<div class="card${stale ? " card-stale" : ""}"><div class="card-h"><span class="card-t">DECISION · 最新决策</span>
+        ${staleTag}
         <span class="muted small mono">${d.settled_at ? mdhm(d.settled_at) : (d.t ? mdhm(d.t + s.tf_sec) : "")}</span></div>
         <div>${actBadge(d)} ${cycleChip(d.cycle)}</div>`;
       if (d.action === "tp1_partial" && d.exit) h += `<div class="kv"><div><span>平半仓价</span><b class="c-tp">${fx(d.exit)}</b></div>
@@ -991,6 +1026,8 @@
         <div><span>TP2</span><b class="c-tp">${fx(d.tp2)}</b></div>
         <div><span>TP1 盈亏比</span><b>${rr(d)}</b></div></div>`;
       if (d.reason) h += `<div class="reason">${esc(d.reason)}</div>`;
+      if (stale) h += `<div class="muted small">这笔挂单已不在券商/模拟局的挂单里（撤单、拒单或已成交），`
+        + `当前状态以「持仓」页为准。</div>`;
       h += `</div>`;
     }
     $("decCards").innerHTML = h;
@@ -1292,31 +1329,7 @@
       }
     };
     $("refreshCards").onclick = load;
-    const supportBtn = $("supportAuthor");
-    if (supportBtn) supportBtn.onclick = showSupportDialog;
     load();
-  }
-
-  function showSupportDialog() {
-    document.getElementById("supportMask")?.remove();
-    const mask = document.createElement("div");
-    mask.id = "supportMask";
-    mask.className = "support-mask";
-    mask.innerHTML = `
-      <div class="support-dialog">
-        <button type="button" class="support-close" aria-label="关闭">×</button>
-        <div class="support-title">支持作者 · 获取完整经验库</div>
-        <div class="support-body">
-          <p>可以联系作者本人 QQ：<b>564020069</b>，也就是群管理员<b>"远程部署-咨询请付费"</b>。</p>
-          <p>赞助 <b class="support-price">66 元</b> 后即可获得作者本人完整经验库：里面有作者从 2000 条经验卡中严选出来的 <b>300 张经验卡</b>（每个市场周期盈利和亏损各 30 张，覆盖了行情的各种情况）。</p>
-          <p>经过多次对照实验后发现，在相同行情下，使用了完整经验库的比没使用经验库的<b>胜率高 11%</b>，且<b>盈亏比更高</b>。</p>
-          <p>实测：自己想跑收集到这么多经验卡的话，Token费用远远不止66元。。。</p>
-        </div>
-      </div>`;
-    document.body.appendChild(mask);
-    const close = () => mask.remove();
-    mask.addEventListener("click", e => { if (e.target === mask) close(); });
-    mask.querySelector(".support-close").onclick = close;
   }
 
   // ---- 实盘战绩（只算本程序开的单，按 magic 识别）----
@@ -1374,6 +1387,10 @@
     const trade = acct.trading || {};
     const tradeOn = !!trade.enabled;
     const riskPct = trade.risk_pct == null ? 1 : Number(trade.risk_pct);
+    // 最小手/步长直接来自 MT5 合约规格（读不到就不显示这一行）
+    const lotSpecHint = (trade.min_lot || trade.lot_step)
+      ? `<br><span class="mono">当前品种：最小手 ${trade.min_lot ?? "—"} · 步长 ${trade.lot_step ?? "—"}</span>（来自 MT5 合约规格）`
+      : "";
     const marketOn = trade.market_on !== false;
     const acctOptions = acctRows.length
       ? acctRows.map(a => `<option value="${esc(a.key)}"${a.key === acctActive.key ? " selected" : ""}>`
@@ -1424,7 +1441,8 @@
               <button type="button" class="risk-step" data-risk="0.5" aria-label="增加风险百分比">+</button>
               <span class="risk-unit">%</span>
             </div></div>
-          <div class="set-hint">按账户余额的百分比折算手数，范围 0.1–10。算出的手数先按最小变动手数取整，不足最小手数时按最小手数下单。</div>
+          <div class="set-hint">按账户余额的百分比折算手数，范围 0.1–10。算出的手数按券商步长向下取整，低于券商最小手时按最小手下单。
+            ${lotSpecHint}</div>
         </div>
         <div class="settings-item">
           <div class="set-row"><label for="setMarketTrade">当前市场实盘下单</label>
@@ -1470,7 +1488,6 @@
       <div class="card experience-cards"><div class="card-h"><span class="card-t">CARDS · 经验卡库</span>
         <button type="button" class="icon-btn" id="refreshCards">刷新</button></div>
         <div id="cardsSummary" class="cards-summary" role="status">正在读取经验卡…</div>
-        <button type="button" class="support-btn" id="supportAuthor">支持作者 · 获取完整经验库</button>
       </div>
 
       <div class="card"><div class="card-h"><span class="card-t">MODEL · 模型</span>
@@ -1483,7 +1500,6 @@
           <input class="txt w" id="setKey" type="password" autocomplete="off"
                  placeholder="${CFG.model && CFG.model.has_key ? esc(CFG.model.key_mask) + "（留空=不改）" : "填入你的 Key"}"></div>
         <div class="set-row settings-actions" style="flex-wrap:wrap;gap:8px">
-          <button type="button" class="icon-btn" id="openTokenGuide" aria-haspopup="dialog">获取无限分析白嫖Token功能</button>
           <span class="muted small" id="modelMsg" role="status" style="margin-left:auto"></span>
           <button class="icon-btn" id="saveModel">
             <svg viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></svg>保存模型</button></div>
@@ -1583,24 +1599,6 @@
       return applyMarket({ symbol, analyze_now: true });
     };
     $("setTf").onchange = () => applyMarket({ interval: $("setTf").value });
-
-    /* ---- 立即分析：等同这根 K 线刚收盘，走同一条决策流程 ---- */
-  $("analyzeBtn").onclick = async () => {
-    const btn = $("analyzeBtn");
-    if (btn.disabled) return;
-    const label = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = "分析中…";
-    try {
-      const res = await fetch("/api/analyze", { method: "POST", headers: marketHeaders() });
-      const data = await res.json();
-      toast((data && (data.ok ? data.message : data.error)) || "触发分析失败");
-    } catch {
-      toast("触发分析失败，请检查服务连接");
-    } finally {
-      setTimeout(() => { btn.textContent = label; btn.disabled = false; }, 1200);
-    }
-  };
 
   /* ---- 实盘下单：账户切换 / 全局开关 / 风险 / 本市场开关 ---- */
     const syncTradeBadge = () => {
@@ -1702,7 +1700,6 @@
     $("setVP").onchange = () => {
       showVP = $("setVP").checked; localStorage.setItem(displayKey("showVP"), showVP ? "1" : "0"); applyHeatToggle();
     };
-    $("openTokenGuide").onclick = () => $("tokenGuideDialog").showModal();
     $("saveModel").onclick = async () => {
       const msg = $("modelMsg"); msg.textContent = "保存中…";
       const r = await postCfg({ model: {
@@ -1821,7 +1818,32 @@
   // 顶栏下拉与设置页同步
   async function reloadIfSettings() { if ($("tab-settings").classList.contains("active")) loadSettings(); }
   $("sideBtn").onclick = () => $("main").classList.toggle("no-side");
-  $("h1Btn").onclick = () => $("h1Panel").classList.toggle("folded");
+  // 副图（成交量 / 大周期）默认折叠，用户展开后记住选择
+  const H1_FOLD_KEY = "subFolded";
+  if (localStorage.getItem(H1_FOLD_KEY) === "0") $("h1Panel").classList.remove("folded");
+  /* ---- 立即分析：等同这根 K 线刚收盘，走同一条决策流程（顶层绑定，刷新即可用）---- */
+  const analyzeBtnEl = $("analyzeBtn");
+  if (analyzeBtnEl) analyzeBtnEl.onclick = async () => {
+    const btn = analyzeBtnEl;
+    if (btn.disabled) return;
+    const label = btn.innerHTML;
+    btn.disabled = true;
+    btn.textContent = "分析中…";
+    try {
+      const res = await fetch("/api/analyze", { method: "POST", headers: marketHeaders() });
+      const data = await res.json();
+      toast((data && (data.ok ? data.message : data.error)) || "触发分析失败");
+    } catch {
+      toast("触发分析失败，请检查服务连接");
+    } finally {
+      setTimeout(() => { btn.innerHTML = label; btn.disabled = false; }, 1200);
+    }
+  };
+
+  $("h1Btn").onclick = () => {
+    const folded = $("h1Panel").classList.toggle("folded");
+    localStorage.setItem(H1_FOLD_KEY, folded ? "1" : "0");
+  };
   $("fitBtn").onclick = () => m15.timeScale().scrollToRealTime();
   $("aiPill").onclick = async () => {
     if (!S || mutating) return;
