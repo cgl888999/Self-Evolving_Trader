@@ -1,0 +1,598 @@
+"""把模拟局的下单意图镜像成 MT5 真实订单 / 挂单 / 平仓。
+
+设计原则：
+- **幂等**：sync() 可以任意重复调用，每次都拿"模拟状态"和"券商实际单据"比，
+  只补差量，不会重复下单。所有状态以本类记住的 ticket 为准。
+- **券商是成交的事实来源**：挂单在券商侧成交、被止损止盈打掉，都要回灌给模拟局，
+  否则模拟局会一直以为自己还持仓。
+- **宁可不下单，不可下错单**：开关没开、品种不对、缺手数、券商拒单，全部记说明后跳过。
+- **开关只拦"新开仓"**：已经存在的真实持仓，无论开关是否打开都必须继续被管理，
+  否则关掉开关就等于把仓位丢在券商那里没人管。
+"""
+from __future__ import annotations
+
+import logging
+import math
+import threading
+import time
+
+from . import mt5_trade
+
+log = logging.getLogger(__name__)
+
+RECONCILE_SEC = 2.0      # 与券商对账的最小间隔
+_NOTE_KEEP = 60.0
+_FLUSH_TIMEOUT = 8.0     # 收尾时等待上一次 sync 结束的时间
+_MAX_OPEN_FAIL = 3       # 市价补单连续失败多少次后放弃本局
+
+
+def _passive(engine) -> bool:
+    """是否正在补抓历史 K 线。
+
+    不能只看 `_passive_now`：worker 是逐根处理的，两根之间那一小段标志是 False，
+    行情线程正好在空档里 sync 就会按"历史中间态"发真实订单。
+    因此只要补抓队列还没走完 `_offline_end`，整段都算被动。
+    """
+    if getattr(engine, "_passive_now", False):
+        return True
+    queue = getattr(engine, "queue", None)
+    offline_end = getattr(engine, "_offline_end", -1)
+    try:
+        return bool(queue) and offline_end >= 0 and queue[0] <= offline_end
+    except (TypeError, IndexError):
+        return False
+
+
+class TradingBridge:
+    def __init__(self, engine):
+        self.engine = engine
+        self._lock = threading.RLock()
+        self._sync_lock = threading.Lock()   # 行情线程和决策线程都会调 sync，必须互斥
+        self._order = None   # {'ticket','kind','side','entry','sl','tp','volume','sig'}
+        self._pos = None     # {'ticket','volume','half_done','sl','tp','sim','hold'}
+        self._note = ""
+        self._note_t = 0.0
+        self._next_reconcile = 0.0
+        self._skip_open = None    # 已因"重启后券商无持仓"跳过补单的局号
+        self._dropped = None      # 被券商丢弃的挂单签名：同一意图不再重挂
+        self._open_fail = 0       # 市价补单连续失败次数
+
+    # ---------------- 对外 ----------------
+    def enabled(self) -> bool:
+        """是否可以**新开风险**。已存在的持仓/挂单不受此开关限制。"""
+        e = self.engine
+        if e.source != "mt5":
+            return False
+        if not getattr(e, "trade_market_on", True):
+            return False
+        if _passive(e):
+            return False
+        return mt5_trade.trading_enabled()
+
+    def state_note(self) -> dict:
+        with self._lock:
+            if not self._note or time.time() - self._note_t > _NOTE_KEEP:
+                return {}
+            return {"text": self._note, "t": int(self._note_t)}
+
+    def snapshot(self) -> dict:
+        # enabled() 会碰 mt5_trade 的锁，不能在持有 self._lock 时调用（会和账户切换互锁）
+        enabled = self.enabled()
+        with self._lock:
+            return {"order": dict(self._order) if self._order else None,
+                    "position": dict(self._pos) if self._pos else None,
+                    "enabled": enabled}
+
+    def reset(self, *, cancel: bool = False):
+        """换市场/换账户：先尽力收尾，收不掉就保留记录等下次处理，绝不无声丢弃。"""
+        self.flush("切换市场")
+        with self._lock:
+            if cancel and self._order is not None:
+                mt5_trade.cancel_order(self._order["ticket"])
+                self._order = None
+            if self._pos is not None:
+                self._close(self._pos, "切换市场")
+            self._dropped = None
+            self._skip_open = None
+            self._open_fail = 0
+
+    # ---------------- 收尾 ----------------
+    def flush(self, why: str = "本局结束") -> None:
+        """局结束 / 切换时的收尾：撤挂单、平持仓。
+
+        不受 enabled() 门控——开关关掉后留下的仓位同样要收掉。
+        只有券商确认成功才清记账，失败的留着让下一轮 sync 继续重试。
+        """
+        if self.engine.source != "mt5":
+            return
+        if not self._sync_lock.acquire(timeout=_FLUSH_TIMEOUT):
+            self._say(f"{why}收尾被占用，稍后重试")
+            return
+        try:
+            with self._lock:
+                order = dict(self._order) if self._order else None
+                pos = dict(self._pos) if self._pos else None
+            if order is not None:
+                self._withdraw(order, why)
+            if pos is not None:
+                self._close(pos, why)
+        finally:
+            self._sync_lock.release()
+
+    # ---------------- 主流程 ----------------
+    def sync(self, state=None) -> None:
+        """把当前模拟状态镜像到券商。state 为 None 时读 engine.runner.state。"""
+        e = self.engine
+        if e.source != "mt5":
+            return
+        runner = e.runner
+        if runner is None:
+            return
+        if not self._sync_lock.acquire(blocking=False):
+            return                          # 另一次同步正在进行，跳过本轮
+        try:
+            st = state if state is not None else runner.state
+            done = bool(getattr(runner, "done", False))
+            # 补抓历史 K 线期间：只做收尾，不发新单
+            allow_open = self.enabled() and not done
+            self._sync_order(st, allow_open)
+            self._sync_position(st, allow_open)
+            self._maybe_reconcile()
+        except Exception as exc:            # 交易链路异常不能拖垮行情/决策线程
+            log.exception("交易桥接失败")
+            self._say(f"下单链路异常：{exc}")
+        finally:
+            self._sync_lock.release()
+
+    # ---------------- 挂单 ----------------
+    def _sync_order(self, st, allow_open):
+        want = st.pending
+        with self._lock:
+            cur = dict(self._order) if self._order else None
+            if want is None:
+                self._dropped = None
+        if want is None:
+            if cur is not None:
+                self._withdraw(cur, "模拟已撤挂单")
+            return
+        with self._lock:
+            tracking_pos = self._pos is not None
+        if tracking_pos:
+            # 已经认领了一笔持仓（模拟账号还没跟上成交），此时模拟局可能仍显示挂单。
+            # 这时既不能重挂也不能撤单，交给 _sync_position 把成交灌回去。
+            return
+        if float(want.sl or 0) <= 0 or float(want.tp2 or 0) <= 0:
+            # 反向平仓触发单（sl=tp=0）：券商侧已经有同 magic 持仓，不镜像成挂单。
+            # 触发后模拟局平仓，桥接按市价平掉真实持仓即可。
+            if cur is not None:
+                self._withdraw(cur, "改为反向平仓单")
+            return
+        sig = self._signature(want)
+        with self._lock:
+            if self._dropped is not None and self._dropped != sig:
+                self._dropped = None
+            dropped = self._dropped == sig
+        if dropped:
+            return                          # 券商已丢弃这个意图，不自动重挂
+        if cur is None:
+            if not allow_open:
+                return
+            with self._lock:
+                tracking = self._pos is not None
+            # 停机期间挂单可能已经成交成持仓：先接管，别再挂一张。
+            # 但已经认领了持仓（比如持仓期间的反向平仓触发单）时不能走这条路。
+            live = [] if tracking else self._live_positions()
+            if live:
+                self._adopt_broker_fill(live[0], order=None)
+                return
+            cur = self._adopt_existing_order(want)
+            if cur is None:
+                self._place(want)
+                return
+        if self._order_differs(cur, want):
+            if self._kind_differs(cur, want):
+                self._withdraw(cur, "挂单方向/类型变了")
+                if allow_open:
+                    self._place(want)
+                return
+            r = mt5_trade.modify_order(cur["ticket"], entry=self._px(want.entry),
+                                       sl=self._px(want.sl), tp=self._px(want.tp2))
+            if r.get("ok"):
+                with self._lock:
+                    self._order.update(entry=self._px(want.entry), sl=self._px(want.sl),
+                                       tp=self._px(want.tp2), sig=sig)
+                return
+            self._say(f"改单失败，撤单重挂：{r.get('error') or r.get('retcode')}")
+            if not allow_open:
+                return
+            self._withdraw(cur, "改单失败重挂")
+            self._place(want)
+
+    def _adopt_existing_order(self, want):
+        """券商侧已有同 magic 挂单（重启残留）：按券商真实值接管，随后由 diff 纠正。"""
+        e = self.engine
+        for o in mt5_trade.pending_orders(mt5_trade.magic_for(e.symbol, e.interval)):
+            if o.get("symbol") != e.symbol:
+                continue
+            side = str(o.get("side") or "").lower()
+            kind = str(o.get("kind") or "").lower()
+            if side not in ("buy", "sell") or kind not in ("stop", "limit"):
+                continue        # 拿不到方向/类型就不接管，交给券商拒单兜底
+            with self._lock:
+                self._order = {"ticket": o["ticket"], "kind": kind, "side": side,
+                               # pending_orders() 的字段名是 price/price_open，没有 entry
+                               "entry": float(o.get("entry") or o.get("price")
+                                              or o.get("price_open") or 0.0),
+                               "sl": float(o.get("sl") or 0.0),
+                               "tp": float(o.get("tp") or 0.0),
+                               "volume": float(o.get("volume") or 0.0),
+                               "sig": self._signature(want)}
+            return dict(self._order)
+        return None
+
+    def _place(self, order):
+        e = self.engine
+        if order.side != ("buy" if float(order.sl) < float(order.entry) else "sell"):
+            # 引擎的死规则：买单 sl<entry、卖单 sl>entry。对不上说明数据有问题，宁可不发。
+            self._say("止损方向与订单方向不一致，拒绝下单")
+            return
+        if float(order.sl or 0) <= 0 or float(order.tp2 or 0) <= 0:
+            # 反向平仓触发单（sl=tp=0）：不镜像成券商挂单，等模拟平仓时直接市价平。
+            # 券商侧同 magic 已经有持仓，再挂一张同向单会被幂等校验拒掉并每轮刷错误。
+            self._say("反向平仓单不下券商，等触发时直接平仓")
+            return
+        spec = mt5_trade.symbol_spec(e.symbol)
+        if not spec:
+            self._say(f"{e.symbol} 不是该账户的可交易品种，跳过下单")
+            return
+        entry, sl, tp = self._px(order.entry), self._px(order.sl), self._px(order.tp2)
+        volume, capped = self._volume(entry, sl)
+        if volume is None:
+            return
+        magic = mt5_trade.magic_for(e.symbol, e.interval)
+        r = mt5_trade.place_pending(
+            e.symbol, order.kind, order.side, entry, sl, tp,
+            volume, mt5_trade.comment_for(e.interval, e.symbol, "SET"), magic,
+        )
+        if not r.get("ok"):
+            self._say(f"挂单被拒：{r.get('error') or r.get('retcode')}")
+            return
+        with self._lock:
+            self._order = {"ticket": r["ticket"], "kind": order.kind, "side": order.side,
+                           "entry": entry, "sl": sl, "tp": tp,
+                           "volume": volume, "sig": self._signature(order)}
+        if capped:
+            self._say("手数按最小手下单，实际风险高于设定值")
+
+    # ---------------- 持仓 ----------------
+    def _sync_position(self, st, allow_open):
+        want = st.position
+        with self._lock:
+            cur = dict(self._pos) if self._pos else None
+        if want is None:
+            if cur is None:
+                return
+            if cur.get("hold"):
+                # 券商成交了、模拟还没跟上：继续尝试把成交灌回模拟局，别急着平
+                self._adopt_broker_fill(_LivePos(cur), order=None, retry=True)
+                return
+            self._close(cur, "模拟已平仓")
+            return
+        if cur is None:
+            if not allow_open:
+                return
+            self._adopt_or_open(want)
+            return
+        with self._lock:
+            self._pos.update(sim=True, hold=False)
+        if (self._float_diff(cur.get("sl"), self._px(want.sl))
+                or self._float_diff(cur.get("tp"), self._px(want.tp2))):
+            r = mt5_trade.modify_order(cur["ticket"], sl=self._px(want.sl), tp=self._px(want.tp2))
+            if r.get("ok"):
+                with self._lock:
+                    self._pos.update(sl=self._px(want.sl), tp=self._px(want.tp2))
+            else:
+                self._say(f"持仓改单失败：{r.get('error') or r.get('retcode')}")
+        if want.half_closed and not cur["half_done"]:
+            self._close_half(cur)
+
+    def _adopt_or_open(self, pos):
+        """模拟已成交：先找券商侧是否已有持仓，没有就市价补一手。"""
+        e = self.engine
+        runner = e.runner
+        if getattr(runner, "done", False):
+            return
+        live = self._live_positions()
+        if live:
+            with self._lock:
+                self._order = None          # 挂单已转成持仓，别再撤它
+                self._pos = {"ticket": live[0]["ticket"], "volume": float(live[0].get("volume") or 0.0),
+                             "half_done": bool(getattr(pos, "half_closed", False)),
+                             "sl": self._px(pos.sl), "tp": self._px(pos.tp2),
+                             "sim": True, "hold": False}
+            return
+        # 重启后恢复的局：券商那边根本没有这笔持仓（多半是停机期间被平/被撤）。
+        # 这时绝不能按当前价补一手把仓位"追"回来，那等于用几个小时后的价格重新入场。
+        ep = getattr(runner, "ep", None)
+        if ep is not None and getattr(e, "_restored_id", None) == ep.episode_id:
+            if self._skip_open != ep.episode_id:      # 说明只写一次，但每轮都不能补单
+                self._skip_open = ep.episode_id
+                self._say("重启后券商侧没有这笔持仓，已跳过补单（请人工确认后决定是否重新入场）")
+            return
+        # 挂单还在券商侧排着队：等它自己成交，绝不能另开市价单，否则会双倍仓位
+        with self._lock:
+            order = dict(self._order) if self._order else None
+        if order is not None and any(o["ticket"] == order["ticket"]
+                                     for o in mt5_trade.pending_orders(
+                                         mt5_trade.magic_for(e.symbol, e.interval))):
+            return
+        if self._open_fail >= _MAX_OPEN_FAIL:
+            return                          # 连续被拒多次，本局放弃补单
+        volume, capped = self._volume(pos.entry, pos.sl)
+        if volume is None:
+            return
+        magic = mt5_trade.magic_for(e.symbol, e.interval)
+        r = mt5_trade.open_market(
+            e.symbol, pos.side, volume, self._px(pos.sl), self._px(pos.tp2),
+            mt5_trade.comment_for(e.interval, e.symbol, "OPEN"), magic)
+        if not r.get("ok"):
+            self._open_fail += 1
+            self._say(f"市价补单被拒（第 {self._open_fail} 次）：{r.get('error') or r.get('retcode')}")
+            if self._open_fail >= _MAX_OPEN_FAIL:
+                self._say("市价补单连续失败，本局不再尝试；模拟局与券商已不一致，请人工核对")
+            return
+        self._open_fail = 0
+        with self._lock:
+            self._pos = {"ticket": r["ticket"], "volume": volume,
+                         "half_done": bool(getattr(pos, "half_closed", False)),
+                         "sl": self._px(pos.sl), "tp": self._px(pos.tp2),
+                         "sim": True, "hold": False}
+        if capped:
+            self._say("市价单按最小手成交，实际风险高于设定值")
+
+    def _close_half(self, cur):
+        spec = mt5_trade.symbol_spec(self.engine.symbol) or {}
+        step = float(spec.get("vol_step") or 0.01)
+        # 先用券商真实手数校准：上一次部分平仓可能超时但其实已经成交了
+        live = [p for p in self._live_positions() if p["ticket"] == cur["ticket"]]
+        if not live:
+            with self._lock:
+                self._pos = None
+            return
+        volume = float(live[0].get("volume") or cur["volume"])
+        if volume < float(cur["volume"]) - 1e-9:
+            with self._lock:
+                self._pos.update(volume=volume, half_done=True)
+            return
+        half = math.floor((volume / 2.0) / step + 1e-9) * step
+        half = round(half, 8)
+        if half < step - 1e-9:
+            self._say("手数不足最小手，无法执行 TP1 半仓，剩余仓位继续持有到 TP2")
+            with self._lock:
+                self._pos["half_done"] = True     # 记成已处理，避免每轮重试
+            return
+        r = mt5_trade.close_position(cur["ticket"], half,
+                                     mt5_trade.comment_for(self.engine.interval,
+                                                           self.engine.symbol, "TP1"))
+        if r.get("ok"):
+            with self._lock:
+                self._pos.update(volume=round(volume - half, 8), half_done=True)
+        else:
+            self._say(f"TP1 半仓平仓失败：{r.get('error') or r.get('retcode')}")
+
+    def _close(self, cur, why):
+        if not self._owns(cur["ticket"], "position"):
+            # 票据不在本策略的 magic 名下：多半是切换账户后旧 ticket 撞上了别人的仓位。
+            # 这种情况下宁可不平，也绝不能动别人的单。
+            with self._lock:
+                self._pos = None
+            self._say(f"{why}：券商侧已无本策略的这笔持仓，跳过平仓")
+            return
+        r = mt5_trade.close_position(cur["ticket"], None,
+                                     mt5_trade.comment_for(self.engine.interval,
+                                                           self.engine.symbol, "CLOSE"))
+        if r.get("ok"):
+            with self._lock:
+                self._pos = None
+            return
+        # 平不掉但券商侧已经没有这个仓位（比如刚被止损打掉）也算收尾成功
+        if not any(p["ticket"] == cur["ticket"] for p in self._live_positions()):
+            with self._lock:
+                self._pos = None
+            return
+        self._say(f"{why}平仓失败：{r.get('error') or r.get('retcode')}")
+
+    def _withdraw(self, cur, why):
+        if not self._owns(cur["ticket"], "order") and not self._owns(cur["ticket"], "position"):
+            with self._lock:
+                self._order = None
+            self._say(f"{why}：券商侧已无本策略的这笔挂单，跳过撤单")
+            return
+        r = mt5_trade.cancel_order(cur["ticket"])
+        magic = mt5_trade.magic_for(self.engine.symbol, self.engine.interval)
+        still_there = any(o["ticket"] == cur["ticket"] for o in mt5_trade.pending_orders(magic))
+        if still_there:
+            self._say(f"{why}撤单失败：{r.get('error') or r.get('retcode')}")
+            return
+        with self._lock:
+            self._order = None
+        # 撤单接口对已经不存在的单同样返回成功，所以不能只看返回值：
+        # 挂单消失要么是被拒/被撤，要么是**已经成交**。后者必须把真实持仓接管过来，
+        # 否则这笔仓位从此没人管（不改止损、不会平）。
+        live = self._live_positions()
+        with self._lock:
+            adopt = bool(live) and self._pos is None
+            if adopt:
+                self._pos = {"ticket": live[0]["ticket"],
+                             "volume": float(live[0].get("volume") or 0.0),
+                             "half_done": False, "sl": cur.get("sl"), "tp": cur.get("tp"),
+                             "sim": False, "hold": False}
+        if adopt:
+            self._say("挂单其实已成交，已接管该持仓")
+
+    # ---------------- 对账 ----------------
+    def _maybe_reconcile(self):
+        now = time.time()
+        with self._lock:
+            if now < self._next_reconcile:
+                return
+            self._next_reconcile = now + RECONCILE_SEC
+            order = dict(self._order) if self._order else None
+            pos = dict(self._pos) if self._pos else None
+        if order is None and pos is None:
+            return
+        magic = mt5_trade.magic_for(self.engine.symbol, self.engine.interval)
+        live_orders = {o["ticket"] for o in mt5_trade.pending_orders(magic)}
+        live_positions = {p["ticket"]: p for p in self._live_positions()}
+        if order is not None and order["ticket"] not in live_orders:
+            if live_positions:
+                self._adopt_broker_fill(next(iter(live_positions.values())), order=order)
+            else:
+                with self._lock:
+                    self._order = None
+                    self._dropped = order.get("sig")
+                self._say("券商侧挂单已消失（成交后被平/被拒/被撤），本局不再重挂这个价位")
+        if pos is not None and pos["ticket"] not in live_positions:
+            self._adopt_broker_close(pos)
+
+    def _adopt_broker_fill(self, position, order=None, retry=False):
+        """挂单在券商侧成交，模拟局还没跟上：补一次成交。"""
+        e = self.engine
+        runner = e.runner
+        with e.lock:
+            df, fm = e.m15, dict(e.forming) if e.forming else None
+        if runner is None or df is None or fm is None:
+            return
+        with self._lock:
+            self._order = None
+            self._pos = {"ticket": position["ticket"],
+                         "volume": float(position.get("volume") or 0.0),
+                         "half_done": False,
+                         "sl": (order or {}).get("sl"), "tp": (order or {}).get("tp"),
+                         "sim": False, "hold": True}
+        ok = False
+        try:
+            ok = bool(runner.fill_live_pending(len(df) - 1, fm))
+        except Exception:
+            log.exception("同步券商成交失败")
+        with e.lock:
+            e._save_active()
+        if ok:
+            with self._lock:
+                if self._pos is not None:
+                    self._pos.update(sim=True, hold=False)
+            self._say("券商侧已成交，模拟局已同步")
+        elif not retry:
+            self._say("券商侧已成交但模拟局还没确认，稍后重试（持仓暂时不会被平掉）")
+
+    def _adopt_broker_close(self, pos):
+        """持仓在券商侧被止损/止盈打掉，模拟局还没跟上：收尾。
+
+        关键：**模拟持仓必须被清掉**。否则下一轮 sync 看到"模拟有仓、券商没仓"，
+        就会按当前价再补一手 —— 等于被止损后立刻反手重开。
+        """
+        e = self.engine
+        runner = e.runner
+        if runner is None:
+            with self._lock:
+                self._pos = None
+            return
+        with e.lock:
+            st = runner.state
+            df, fm = e.m15, dict(e.forming) if e.forming else None
+            if st.position is None:      # 模拟局已经自己收尾了
+                with self._lock:
+                    self._pos = None
+                return
+            exit_px = float((fm or {}).get("close") or 0.0)
+            finish = getattr(runner, "_finish_auto_exit", None)
+            if fm is not None and df is not None and exit_px > 0 and finish is not None:
+                finish(len(df) - 1, fm, exit_px, "券商平仓", intrabar=True)
+            else:
+                # 行情不可用：仍以券商为准清仓，只记一条说明，宁可账目粗糙也不能留幽灵持仓
+                runner._finish("券商平仓")
+            st.position = None
+            st.pending = None
+            e._save_active()
+        with self._lock:
+            self._pos = None
+        self._say("券商侧已平仓（止损/止盈触发），模拟局已同步")
+
+    # ---------------- 小工具 ----------------
+    def _owns(self, ticket, kind: str = "position") -> bool:
+        """这个 ticket 是不是本策略（同 magic）的单据。
+
+        切换账户/换市场后旧 ticket 在新会话里可能撞上别人的单号，
+        平仓/撤单前必须先确认归属，否则会平掉用户自己的仓位。
+        """
+        magic = mt5_trade.magic_for(self.engine.symbol, self.engine.interval)
+        try:
+            items = (mt5_trade.open_positions(magic) if kind == "position"
+                     else mt5_trade.pending_orders(magic))
+        except Exception:
+            return False
+        return any(int(item.get("ticket") or 0) == int(ticket) for item in items)
+
+    def _px(self, value) -> float:
+        """价格按品种 digits 归一化。
+
+        引擎算出来的价位（AI 给的、ATR 加减出来的）常常带一长串小数，
+        直接丢给 MT5 有概率被判 10015 invalid price，各券商的宽容度还不一样。
+        """
+        spec = mt5_trade.symbol_spec(self.engine.symbol) or {}
+        digits = spec.get("digits")
+        if value is None or not digits:
+            return float(value or 0.0)
+        return round(float(value), int(digits))
+
+    def _live_positions(self):
+        e = self.engine
+        magic = mt5_trade.magic_for(e.symbol, e.interval)
+        return [p for p in mt5_trade.open_positions(magic) if p.get("symbol") == e.symbol]
+
+    def _volume(self, entry, sl):
+        e = self.engine
+        risk_pct = float(mt5_trade.trade_config().get("risk_pct") or 1.0)
+        distance = abs(float(entry) - float(sl))
+        if distance <= 0:
+            self._say("止损距离为 0，拒绝下单")
+            return None, False
+        account = mt5_trade.active_account() or {}
+        risk_money = float(account.get("balance") or 0.0) * risk_pct / 100.0
+        r = mt5_trade.calc_volume(e.symbol, distance, risk_money)
+        if not r.get("volume"):
+            self._say(f"手数计算失败：{r.get('reason') or '未知'}")
+            return None, False
+        return float(r["volume"]), bool(r.get("capped"))
+
+    def _signature(self, order) -> tuple:
+        return (str(order.kind), str(order.side), self._px(order.entry))
+
+    def _order_differs(self, cur, want) -> bool:
+        # 必须和历史记录里的**已归一化**价位比较，否则模拟局的原始小数会让每轮都判"变了"，
+        # 变成每 1.5 秒改一次单。
+        return (self._float_diff(cur.get("entry"), self._px(want.entry))
+                or self._float_diff(cur.get("sl"), self._px(want.sl))
+                or self._float_diff(cur.get("tp"), self._px(want.tp2)))
+
+    @staticmethod
+    def _kind_differs(cur, want) -> bool:
+        return (str(cur.get("kind")) != str(want.kind)) or (str(cur.get("side")) != str(want.side))
+
+    @staticmethod
+    def _float_diff(a, b) -> bool:
+        if a is None or b is None:
+            return a is not b
+        return abs(float(a) - float(b)) > 1e-9
+
+    def _say(self, text: str) -> None:
+        with self._lock:
+            self._note, self._note_t = text, time.time()
+        log.info("交易桥接：%s", text)
+
+
+class _LivePos(dict):
+    """把桥接记住的持仓包成 dict 形状，复用 _adopt_broker_fill 的接口。"""
+
+    def __init__(self, cur):
+        super().__init__({k: cur.get(k) for k in ("ticket", "volume")})

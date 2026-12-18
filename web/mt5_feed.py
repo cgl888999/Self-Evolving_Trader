@@ -1,10 +1,19 @@
-"""只读 MT5 终端行情；不连接交易接口，不要求币安模式安装 MT5。"""
+"""只读 MT5 终端行情；不连接交易接口，不要求币安模式安装 MT5。
+
+终端会话统一由 mt5_trade.terminal() 管理（进程级单会话），这里只保留品种目录缓存；
+账户切换时通过 on_account_change 回调清空缓存。
+"""
 from __future__ import annotations
 
 import re
 import threading
 import time
 import pandas as pd
+
+try:
+    from . import mt5_trade as TRADE
+except ImportError:  # 兼容把 web 目录直接加进 sys.path 的脚本
+    import mt5_trade as TRADE
 
 _terminal_lock = threading.Lock()
 
@@ -15,9 +24,20 @@ _TF_SEC = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800,
            "1h": 3600, "2h": 7200, "4h": 14400, "1d": 86400}
 _MAX_OFFSET = 14 * 3600   # 超过这个范围的"时差"只可能是数据过期，不做平移
 _COLUMNS = ["time", "open", "high", "low", "close", "tick_volume"]
-_mt5 = None
 _names = ()  # 仅行情线程读取终端；页面轮询使用最近一次成功读取的目录。
 _skew = [0.0]  # K 线时间戳（服务器时间当 epoch）与本机时钟的差，行情线程每轮刷新。
+_PRESET_TTL = 30.0          # 品种清单缓存时间：终端目录变动不频繁，别每次都打终端
+_preset_cache = {"t": 0.0, "names": ()}
+
+
+def _clear_names(*_args):
+    """账户切换后品种目录会变，清空缓存等下次行情线程重读。"""
+    global _names
+    _names = ()
+    _preset_cache["names"] = ()
+
+
+TRADE.on_account_change(_clear_names)
 
 
 def _candidates(symbol, names):
@@ -41,10 +61,39 @@ def cached_symbol(symbol):
 
 
 def presets():
+    """页面用的品种清单：**直接取 MT5 终端的品种目录**。
+
+    常用品种（PRESETS）排在最前面，其余按名字排序跟在后面。
+    终端读不到（未安装/未登录）时才退回内置的那几个。
+    """
+    now = time.time()
+    cached = _preset_cache["names"]
+    # 缓存里有兜底清单但行情线程已经读到完整目录时，立刻重建，不等 TTL
+    stale_fallback = cached and _names and len(cached) <= len(PRESETS) < len(_names)
+    if cached and not stale_fallback and now - _preset_cache["t"] < _PRESET_TTL:
+        return list(cached)
     names = _names
     if not names:
+        # 行情线程还没跑起来（或刚切完账户）：这里主动读一次，失败就用兜底清单
+        try:
+            with _terminal_lock:
+                _resolve(_terminal(), PRESETS[0])
+            names = _names
+        except Exception:
+            names = ()
+    if not names:
+        # 终端不可用：兜底清单也缓存住，避免每次打开设置页都卡在连接超时上
+        _preset_cache.update(t=now, names=tuple(PRESETS))
         return PRESETS.copy()
-    return [name for base in PRESETS for name in _candidates(base, names)] or PRESETS.copy()
+    ordered, seen = [], set()
+    for base in PRESETS:                      # 常用品种优先，且保留终端的完整名称（含后缀）
+        for name in _candidates(base, names):
+            if name not in seen:
+                seen.add(name)
+                ordered.append(name)
+    ordered.extend(name for name in sorted(names) if name not in seen)
+    _preset_cache.update(t=now, names=tuple(ordered))
+    return ordered
 
 
 def _resolve(mt5, symbol):
@@ -68,26 +117,12 @@ def resolve(symbol):
 
 
 def _terminal():
-    global _mt5, _names
-    if _mt5 is not None:
-        info = _mt5.terminal_info()
-        if info is not None and info.connected:
-            return _mt5
-        _mt5.shutdown()
-        _mt5 = None
-        _names = ()
+    global _names
     try:
-        import MetaTrader5 as mt5
-    except ImportError as exc:
-        raise RuntimeError("无法加载 MetaTrader5 Python 包，请使用启动脚本安装与当前 Python 匹配的版本") from exc
-    if not mt5.initialize(timeout=3000):
-        raise RuntimeError(f"MT5 终端连接失败，请打开终端并登录：{mt5.last_error()}")
-    info = mt5.terminal_info()
-    if info is None or not info.connected:
-        mt5.shutdown()
-        raise RuntimeError("MT5 终端未连接经纪商，请检查登录和网络")
-    _mt5 = mt5
-    return mt5
+        return TRADE.terminal()
+    except RuntimeError:
+        _names = ()
+        raise
 
 
 def klines(symbol: str, interval: str, limit: int) -> tuple[pd.DataFrame, dict]:

@@ -172,6 +172,28 @@ episodes/       回测局 97 个；episodes_live/ 实盘局（目前 0 个，端
 
 接口：`/api/state`（1s 轮询）、`/api/bars`、`/api/heat?since=`、`/api/trace`（最近一次发给 AI 的全文）、`/api/stream`（SSE）、`/api/config`（GET/POST）、`/api/toggle`、`/api/switch`、`/replay/`。
 
+## 实盘下单（MT5）
+
+模拟局仍是唯一的决策与记账来源，券商只是执行端：`web/trading_bridge.py` 把 `sim/engine.py` 的状态差量镜像成真实挂单/改单/部分平仓/平仓，再按 2 秒一次对账把券商侧的成交与止损回灌给模拟局。
+
+- **品种列表**：MT5 模式下，页面设置页的品种下拉**直接读终端品种目录**（`symbols_get()`），常用品种排最前，切换账户后自动重读。终端没连上时才退回内置的几个。
+- **开关**：设置页「全局实盘下单」（`web/.trade_cfg.json`，**默认开**）+ 每个市场独立的「本市场下单」。顶栏在开启时显示红色「实盘下单中」，本市场停单时降级为琥珀色。开关只拦新开仓，已有持仓永远继续被管理。
+- **手数**：按风险百分比算（默认 1%）：`余额 × 风险% ÷ (止损距离 × 合约规模)`，向下取整到 `volume_step`；不足最小手时按最小手下单并在日志里标注真实风险。
+- **注释带周期**：每张单的 comment 形如 `SET 15m XAUUSD`（MT5 上限 31 字符，超长先截品种不丢周期）。
+- **隔离**：每个市场用 `magic = crc32(symbol|interval)` 独立记账，多品种/多周期互不干扰；净额账户下同品种反向信号直接跳过。
+- **多账户**：`web/.mt5_accounts.json` 只存终端路径（不存密码）。切换前会先把所有市场的真实挂单/持仓收尾，再切会话；页面顶栏与设置页显示当前账户、服务器、余额、净值、可用。
+- **安全兜底**：`stops_level` 校验、幂等（同 magic 最多 1 挂单 1 持仓）、券商成交后回灌、重启后不按当前价补仓、断线补抓历史 K 线期间不发单。
+
+多市场默认开启（`sim/config.py` 的 `MULTI_MARKET_ENABLED`），上限 `CGL_MAX_MARKETS` 环境变量可调（默认 64）。
+
+真机验证脚本（会真的下单，只手动跑）：
+```powershell
+python tests\mt5_live_smoke.py            # 只读：账户信息 + order_check 干跑
+python tests\mt5_live_smoke.py --pending  # 挂一张远价限价单再撤掉（不会成交）
+python tests\mt5_bridge_live_smoke.py     # 桥接全流程，0.01 手真实开平仓
+python tests\live_engine_bridge_live_smoke.py  # 引擎决策 → 桥接 → 券商 整链路（挂远价单，不成交）
+```
+
 ## 运行
 
 ```powershell

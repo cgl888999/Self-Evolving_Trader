@@ -584,11 +584,81 @@
     e.preventDefault();
   }, { passive: false });
 
+  // 品种目录：MT5 直接来自终端（/api/config 的 presets），其它数据源仍手填
+  let marketPresets = [];
+
+  function usingSymbolPicker() {
+    return $('marketSourceSelect').value === 'mt5' && !$('marketSymbolPick').hidden;
+  }
+
+  function pickedSymbols() {
+    return [...$('marketSymbolList').querySelectorAll('input:checked')].map(el => el.value);
+  }
+
+  function updateSymbolCount() {
+    const el = $('marketSymbolCount');
+    if (el) el.textContent = `已选 ${pickedSymbols().length} 个`;
+  }
+
+  function renderSymbolPicker(filter = '') {
+    const q = String(filter).trim().toUpperCase();
+    const names = q ? marketPresets.filter(n => n.toUpperCase().includes(q)) : marketPresets;
+    const box = $('marketSymbolList');
+    const prev = new Set(pickedSymbols());
+    if (!names.length) {
+      const empty = document.createElement('p');
+      empty.className = 'assist-dialog-note';
+      empty.textContent = marketPresets.length ? '没有匹配的品种。' : 'MT5 品种目录还没读到，请确认终端已登录。';
+      box.replaceChildren(empty);
+    } else {
+      box.replaceChildren(...names.map(name => {
+        const label = document.createElement('label');
+        label.className = 'mt5-sym-item';
+        const input = document.createElement('input');
+        input.type = 'checkbox'; input.value = name; input.checked = prev.has(name);
+        const span = document.createElement('span');
+        span.textContent = name;
+        label.append(input, span);
+        return label;
+      }));
+    }
+    updateSymbolCount();
+  }
+
+  // MT5 的品种目录单独拉：对话框里当前市场可能是币安，不能拿当前市场的 presets 顶替
+  async function loadMt5Symbols(fallback) {
+    $('marketSymbolList').textContent = '正在读取 MT5 品种目录…';
+    let names = [];
+    try {
+      const res = await fetch('/api/symbols?source=mt5', { cache: 'no-store' });
+      const data = await res.json();
+      names = (data && Array.isArray(data.symbols)) ? data.symbols : [];
+    } catch { /* 网络失败走兜底 */ }
+    if (!names.length && Array.isArray(fallback)) names = fallback.slice();
+    marketPresets = names;
+    renderSymbolPicker($('marketSymbolSearch').value || '');
+  }
+
+  async function applySymbolSource(source, fallback) {
+    const pick = source === 'mt5';
+    $('marketSymbolPick').hidden = !pick;
+    $('marketSymbols').hidden = pick;
+    $('marketSymbolsHint').hidden = pick;
+    $('marketSymbols').required = !pick;
+    if (!pick) { marketPresets = []; return; }
+    await loadMt5Symbols(fallback);
+  }
+
   function batchValues() {
     const source = $('marketSourceSelect').value;
-    let text = $('marketSymbols').value;
-    if (source !== 'mt5') text = text.toUpperCase();
-    const symbols = [...new Set(text.split(/[\s,，]+/).filter(Boolean))];
+    let symbols;
+    if (usingSymbolPicker()) {
+      symbols = pickedSymbols();
+    } else {
+      let text = $('marketSymbols').value;
+      if (source !== 'mt5') text = text.toUpperCase();
+      symbols = [...new Set(text.split(/[\s,，]+/).filter(Boolean))];
+    }
     const intervals = [...$('marketIntervals').querySelectorAll('input:checked')].map(el => el.value);
     return {source, symbols, intervals};
   }
@@ -612,15 +682,32 @@
       label.append(input, iv); return label;
     }));
     $('marketSymbols').value = ''; $('marketError').textContent = '';
+    marketPresets = Array.isArray(cfg.presets) ? cfg.presets.slice() : [];
+    $('marketSymbolSearch').value = '';
+    applySymbolSource(cfg.source, cfg.presets);
     updateEstimate(); marketDialog.showModal();
   };
   $('marketCancel').onclick = () => marketDialog.close();
   marketDialog.oncancel = e => { if (mutating) e.preventDefault(); };
   $('marketForm').oninput = () => { $('marketError').textContent = ''; updateEstimate(); };
+  $('marketSourceSelect').onchange = () => {
+    $('marketError').textContent = '';
+    applySymbolSource($('marketSourceSelect').value);
+    updateEstimate();
+  };
+  $('marketSymbolSearch').oninput = () => renderSymbolPicker($('marketSymbolSearch').value);
+  $('marketSymbolList').onchange = () => { $('marketError').textContent = ''; updateSymbolCount(); updateEstimate(); };
+  $('marketSymbolClear').onclick = () => {
+    $('marketSymbolList').querySelectorAll('input:checked').forEach(el => { el.checked = false; });
+    updateSymbolCount(); updateEstimate();
+  };
   $('marketForm').onsubmit = e => {
     e.preventDefault();
     const {source, symbols, intervals} = batchValues();
-    if (!symbols.length || !intervals.length) { $('marketError').textContent = '请填写品种并至少选择一个周期。'; return; }
+    if (!symbols.length || !intervals.length) {
+      $('marketError').textContent = usingSymbolPicker() ? '请至少勾选一个品种和一个周期。' : '请填写品种并至少选择一个周期。';
+      return;
+    }
     changeMarkets('', 'POST', { source, symbols: symbols.join(', '), intervals });
   };
   let warnedStreamRun = null;
@@ -687,6 +774,7 @@
     }
     S = s;
     TIME_UTC = !!s.time_utc;
+    renderAccount(s);        // 账户是全局的，行情还在连的时候也要显示
     if (first) {
       if (id) loadMarkets();
       connectStream();
@@ -735,6 +823,37 @@
     const am = s.atr_mult != null ? s.atr_mult : (CFG.atr_mult || 0);
     if (t1) t1.textContent = `当前 ATR≈${atr.toFixed(2)}，${mt}×ATR≈${(mt * atr).toFixed(1)} 点`;
     if (zn) zn.textContent = `当前区间带宽≈${(2 * am * atr).toFixed(1)} 点`;
+  }
+
+  /* ---------------- 顶栏：交易账户 + 实盘标记 ---------------- */
+  const money = (v, currency) => (v === null || v === undefined || isNaN(v))
+    ? "—" : `${Number(v).toFixed(2)}${currency ? " " + currency : ""}`;
+  let acctSig = "";
+  function renderAccount(s) {
+    const box = $("acctBox"), badge = $("liveBadge");
+    if (!box || !badge) return;
+    const a = (s && s.account) || {}, t = (s && s.trading) || {};
+    const sig = JSON.stringify([a.login, a.server, a.balance, a.margin_free, a.currency,
+                                a.connected, a.error, t.enabled, t.market_on]);
+    if (sig === acctSig) return;
+    acctSig = sig;
+    const online = a.connected === true;
+    $("acctLogin").textContent = a.login ? String(a.login) : "—";
+    $("acctServer").textContent = online ? (a.server || "已连接") : (a.error || "未连接");
+    $("acctBalance").textContent = online ? money(a.balance, a.currency) : "—";
+    $("acctFree").textContent = online ? money(a.margin_free) : "—";
+    box.classList.toggle("off", !online);
+    box.title = online
+      ? `账户 ${a.login ?? "—"} · ${a.server || ""}${a.company ? " · " + a.company : ""}\n`
+        + `余额 ${money(a.balance, a.currency)} · 净值 ${money(a.equity)} · 可用 ${money(a.margin_free)}`
+        + `${a.leverage ? " · 杠杆 1:" + a.leverage : ""}`
+      : (a.error || "交易终端未连接");
+    // 风险可见：全局开关打开时顶栏常驻红色标记；本市场停单时降级为琥珀色提示
+    const armed = !!t.enabled, marketOn = t.market_on !== false;
+    badge.hidden = !armed;
+    badge.classList.toggle("warn", armed && !marketOn);
+    badge.textContent = armed && !marketOn ? "实盘已开 · 本市场停单" : "实盘下单中";
+    badge.title = armed && !marketOn ? "全局实盘下单已开启，但当前市场只模拟不下单" : "实盘下单已开启，真实订单会发送到 MT5";
   }
 
   function renderTop(s) {
@@ -1075,6 +1194,38 @@
 
   /* ---------------- 设置页 ---------------- */
   let cfgLoaded = false, CFG = {};
+
+  // 交易账户 / 下单开关：账户列表是全局的，和当前市场的配置分开拉
+  let ACCOUNTS = null;
+  async function loadAccounts(force) {
+    if (!force && ACCOUNTS) return ACCOUNTS;
+    try {
+      const res = await fetch('/api/accounts', { cache: 'no-store' });
+      ACCOUNTS = await res.json();
+    } catch {
+      ACCOUNTS = { ok: false, error: '交易模块未就绪', accounts: [], active: null, trading: {} };
+    }
+    return ACCOUNTS;
+  }
+
+  async function postTrade(body) {
+    try {
+      const res = await fetch('/api/trade', { method: 'POST',
+        headers: { 'content-type': 'application/json', ...marketHeaders() }, body: JSON.stringify(body) });
+      const data = await res.json();
+      if (!res.ok || !data.ok) { toast(data.error || '实盘下单设置失败'); return null; }
+      const trading = { enabled: !!data.enabled, risk_pct: data.risk_pct, market_on: data.market_on !== false };
+      if (S) S.trading = trading;
+      // 设置页每次重渲染都从 ACCOUNTS 取值，改完要同步，否则开关会显示回旧状态
+      if (ACCOUNTS && ACCOUNTS.trading) Object.assign(ACCOUNTS.trading, trading);
+      acctSig = '';
+      if (S) renderAccount(S);
+      return data;
+    } catch {
+      toast('实盘下单设置失败，请检查服务连接');
+      return null;
+    }
+  }
   function bindCardSummary() {
     const summary = $("cardsSummary");
     let requestId = 0;
@@ -1127,6 +1278,25 @@
     const cfg = config || await readView('/api/config');
     if (view !== current || !cfg || !matchesView(cfg)) return;
     CFG = cfg;
+    const acct = await loadAccounts();
+    if (view !== current) return;      // 等账户期间切了市场，本轮作废
+    const acctRows = Array.isArray(acct.accounts) ? acct.accounts : [];
+    const acctActive = acct.active || {};
+    const trade = acct.trading || {};
+    const tradeOn = !!trade.enabled;
+    const riskPct = trade.risk_pct == null ? 1 : Number(trade.risk_pct);
+    const marketOn = trade.market_on !== false;
+    const acctOptions = acctRows.length
+      ? acctRows.map(a => `<option value="${esc(a.key)}"${a.key === acctActive.key ? " selected" : ""}>`
+          + `${esc(a.key)} · ${esc(a.login ?? "—")} · ${esc(a.server || "未连接")}</option>`).join("")
+      : `<option value="">${esc(acct.error || "交易模块未就绪")}</option>`;
+    const acctHint = acct.ok === false
+      ? `<span style="color:var(--down)">${esc(acct.error || "交易模块未就绪")}</span>`
+      : acctActive.connected
+        ? `已连接 ${esc(acctActive.company || acctActive.server || "")} · 余额 ${money(acctActive.balance, acctActive.currency)}`
+          + ` · 净值 ${money(acctActive.equity)} · 可用 ${money(acctActive.margin_free)}`
+          + `${acctActive.leverage ? " · 杠杆 1:" + esc(acctActive.leverage) : ""}`
+        : `<span style="color:var(--down)">终端未连接：${esc(acctActive.error || "请确认 MT5 已登录")}</span>`;
     const isBinance = isBinanceSource(CFG.source);
     const isFutures = CFG.source === "binance";
     const isMT5 = CFG.source === "mt5";
@@ -1146,6 +1316,34 @@
     const symbolOptions = CFG.presets.map(x => `<option value="${esc(x)}"></option>`).join("");
     $("tab-settings").innerHTML = `
       ${activeId ? `<div class="set-hint">当前市场：${esc(sourceNames[CFG.source] || CFG.source)} · ${esc(CFG.symbol)} · ${esc(CFG.interval)}。品种和周期设置只修改此市场。</div>` : ''}
+      <div class="card trade-card"><div class="card-h"><span class="card-t">TRADE · 实盘下单</span>
+        <span class="badge ${tradeOn ? "b-sell" : "b-hold"}" id="tradeState">${tradeOn ? "已开启" : "已关闭"}</span></div>
+        <div class="set-row"><label for="setAccount">交易账户</label>
+          <select class="sel source-control" id="setAccount" ${acctRows.length ? "" : "disabled"}>${acctOptions}</select></div>
+        <div class="set-hint" id="acctHint">${acctHint}</div>
+        <div class="settings-item">
+          <div class="set-row"><label for="setTrade">全局实盘下单</label>
+            <label class="switch"><input type="checkbox" id="setTrade" aria-label="全局实盘下单" ${tradeOn ? "checked" : ""}><span class="slider"></span></label></div>
+          <div class="set-hint">默认打开。关闭后所有市场都只做模拟，不再向 MT5 发送任何订单、挂单或平仓指令。</div>
+        </div>
+        <div class="settings-item">
+          <div class="set-row"><label for="setRisk">每笔风险</label>
+            <div class="risk-ctl">
+              <button type="button" class="risk-step" data-risk="-0.5" aria-label="减少风险百分比">−</button>
+              <input class="txt risk-in" id="setRisk" type="number" min="0.1" max="10" step="0.1"
+                     inputmode="decimal" value="${riskPct.toFixed(1)}" aria-label="每笔下注风险百分比">
+              <button type="button" class="risk-step" data-risk="0.5" aria-label="增加风险百分比">+</button>
+              <span class="risk-unit">%</span>
+            </div></div>
+          <div class="set-hint">按账户余额的百分比折算手数，范围 0.1–10。算出的手数先按最小变动手数取整，不足最小手数时按最小手数下单。</div>
+        </div>
+        <div class="settings-item">
+          <div class="set-row"><label for="setMarketTrade">当前市场实盘下单</label>
+            <label class="switch"><input type="checkbox" id="setMarketTrade" aria-label="当前市场实盘下单" ${marketOn ? "checked" : ""}><span class="slider"></span></label></div>
+          <div class="set-hint">只对当前市场生效：关掉后这个市场继续模拟但不碰真实账户，其它市场不受影响。只有数据源是 MT5 的市场才会真实下单。</div>
+        </div>
+        <div class="set-hint settings-footer">风险自担：真实订单会直接发到上方的交易账户，模拟状态和券商对账有不同的地方以券商为准。</div></div>
+
       <div class="card"><div class="card-h"><span class="card-t">ASSIST · AI 辅助数据</span>
         <span class="muted small">仅币安可用</span></div>
         <div class="settings-item">
@@ -1295,6 +1493,65 @@
       return applyMarket({ symbol, analyze_now: true });
     };
     $("setTf").onchange = () => applyMarket({ interval: $("setTf").value });
+
+    /* ---- 实盘下单：账户切换 / 全局开关 / 风险 / 本市场开关 ---- */
+    const syncTradeBadge = () => {
+      const el = $("tradeState"), input = $("setTrade");
+      if (!el || !input) return;
+      el.textContent = input.checked ? "已开启" : "已关闭";
+      el.className = "badge " + (input.checked ? "b-sell" : "b-hold");
+    };
+    $("setAccount").onchange = async () => {
+      const select = $("setAccount"), key = select.value;
+      if (!key || select.dataset.busy === "1") return;
+      select.dataset.busy = "1"; select.disabled = true;
+      const previous = (ACCOUNTS && ACCOUNTS.active && ACCOUNTS.active.key) || "";
+      try {
+        const res = await fetch("/api/accounts/select", { method: "POST",
+          headers: { "content-type": "application/json" }, body: JSON.stringify({ key }) });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          toast(data.error || "切换交易账户失败");
+          select.value = previous;
+          return;
+        }
+        ACCOUNTS = null; acctSig = "";
+        toast(`已切换到交易账户 ${(data.account && data.account.login) || key}`);
+        resetView(activeId);     // 不同账户品种目录不同：config/state/行情整体重拉
+      } catch {
+        toast("切换交易账户失败，请检查服务连接");
+        select.value = previous;
+      } finally {
+        select.dataset.busy = "";
+        if (select.isConnected) select.disabled = false;
+      }
+    };
+    $("setTrade").onchange = async () => {
+      const input = $("setTrade");
+      const data = await postTrade({ enabled: input.checked });
+      if (!data) { input.checked = !input.checked; return; }
+      input.checked = !!data.enabled;
+      syncTradeBadge();
+    };
+    const applyRisk = async value => {
+      const data = await postTrade({ risk_pct: value });
+      if (data && $("setRisk")) $("setRisk").value = Number(data.risk_pct).toFixed(1);
+      return data;
+    };
+    $("setRisk").onchange = () => applyRisk($("setRisk").value);
+    $("setRisk").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); $("setRisk").blur(); } };
+    $("tab-settings").querySelectorAll(".risk-step").forEach(btn => btn.onclick = () => {
+      const step = parseFloat(btn.dataset.risk) || 0;
+      const next = Math.min(10, Math.max(0.1, (Number($("setRisk").value) || 1) + step));
+      $("setRisk").value = next.toFixed(1);
+      applyRisk(next);
+    });
+    $("setMarketTrade").onchange = async () => {
+      const input = $("setMarketTrade");
+      const data = await postTrade({ market_on: input.checked });
+      if (!data) { input.checked = !input.checked; return; }
+      input.checked = data.market_on !== false;
+    };
     $("tab-settings").querySelectorAll(".stepper button").forEach(b => b.onclick = async () => {
       const f = b.dataset.f, d = parseFloat(b.dataset.d);
       const cur = Number(CFG[f]) + d;

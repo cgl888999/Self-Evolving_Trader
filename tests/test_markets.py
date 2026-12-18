@@ -58,7 +58,7 @@ def test_cartesian_limit_and_resume(factory):
     assert live.LiveEngine.start.call_count == 6
     assert m.add(batch())['added'] == 0
     assert m.add(batch(source='binance'))['added'] == 6
-    assert not m.add(batch('XAUUSD', ['1h'], 'mt5'))['ok']
+    # 12 个的硬上限已取消，上限由 markets.MAX_MARKETS 控制（见 test_market_cap_is_configurable）
     assert len(m.engines) == 12
     m.toggle()
     restored = factory()
@@ -68,6 +68,30 @@ def test_cartesian_limit_and_resume(factory):
     assert restored.remove('m12')['ok']
     assert live.LiveEngine.stop.call_count == 2
     assert factory().add(batch('XAUUSD', ['1h'], 'mt5'))['active'] == 'm13'
+
+
+def test_market_cap_is_configurable(factory, monkeypatch):
+    # 上限不再是写死的 12，而是一个可配置的安全值
+    assert markets.DEFAULT_MAX_MARKETS >= 12
+    assert markets.DEFAULT_MAX_MARKETS <= markets.HARD_MAX_MARKETS
+    monkeypatch.setattr(markets, 'MAX_MARKETS', 3)
+    m = factory()
+    assert m.add(batch('BTCUSDT,ETHUSDT', ['5m']))['ok']
+    assert len(m.engines) == 3
+    result = m.add(batch('XRPUSDT', ['5m']))
+    assert not result['ok'] and '最多同时监控 3 个市场' in result['error']
+    assert len(m.engines) == 3
+
+
+def test_remove_flushes_broker_trades_before_stop(factory):
+    # 删市场前必须先收掉这一路在券商侧的挂单/持仓，否则会留下没人管的真实单据
+    m = factory()
+    assert m.add(batch('ETHUSDT', ['1h']))['ok']
+    removed, calls = m.engines['m2'], []
+    removed.bridge.flush = Mock(side_effect=lambda why: calls.append(('flush', why)))
+    removed.stop = lambda: calls.append(('stop', None))
+    assert m.remove('m2')['ok']
+    assert calls == [('flush', '删除市场'), ('stop', None)]
 
 
 def test_validation_and_pending_reservations(factory, monkeypatch):
@@ -150,4 +174,72 @@ def test_http_routes_without_lifespan(factory, monkeypatch, enabled):
                 assert not result.json()['ok']
             assert (await client.post('/api/markets/m1/select')).json()['active'] == 'm1'
             assert (await client.delete('/api/markets/m1')).json()['active'] == 'm2'
+    asyncio.run(run())
+
+
+def test_account_and_trade_routes(factory, monkeypatch):
+    m = factory()
+    monkeypatch.setattr(C, 'MULTI_MARKET_ENABLED', True)
+    monkeypatch.setattr(markets, 'MarketManager', lambda: m)
+    spec = importlib.util.spec_from_file_location('trade_test_server', Path(live.__file__).with_name('server.py'))
+    server = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(server)
+
+    cfg = {'enabled': True, 'risk_pct': 1.0}
+    events = []
+
+    class FakeTrade:
+        @staticmethod
+        def accounts(refresh=False):
+            return [{'key': 'kvb', 'login': 50019988, 'server': 'KVBPlusMU-Real', 'connected': True}]
+
+        @staticmethod
+        def active_account():
+            return {'key': 'kvb', 'login': 50019988, 'server': 'KVBPlusMU-Real', 'currency': 'USC',
+                    'balance': 744.25, 'equity': 744.25, 'margin_free': 740.58, 'connected': True}
+
+        @staticmethod
+        def trade_config():
+            return dict(cfg)
+
+        @staticmethod
+        def set_trade_config(**kw):
+            cfg.update(kw)
+            return dict(cfg)
+
+        @staticmethod
+        def switch_account(key):
+            events.append(('switch', key))
+            return {'ok': True, 'account': {'key': key, 'login': 50165397,
+                                            'server': 'KVBPlusMUServer', 'connected': True}}
+    server.mt5_trade = FakeTrade
+    # 切换账户前必须先收尾所有真实单据；这里记录调用顺序并返回收尾了 2 个引擎
+    server.flush_all_trades = lambda why: (events.append(('flush', why)), 2)[1]
+
+    async def run():
+        transport = httpx.ASGITransport(app=server.app)
+        async with httpx.AsyncClient(transport=transport, base_url='http://test') as client:
+            data = (await client.get('/api/accounts')).json()
+            assert data['ok'] and data['active']['login'] == 50019988 and len(data['accounts']) == 1
+            state = (await client.get('/api/state')).json()
+            assert state['account']['connected'] and state['account']['balance'] == 744.25
+            assert state['trading'] == {'enabled': True, 'risk_pct': 1.0, 'market_on': True}
+            result = (await client.post('/api/trade', json={'enabled': False, 'risk_pct': 25},
+                                        headers={'X-Market-Id': m.active})).json()
+            assert result['ok'] and result['enabled'] is False and result['risk_pct'] == 10.0
+            assert cfg == {'enabled': False, 'risk_pct': 10.0}          # 风险夹在 0.1–10
+            result = (await client.post('/api/trade', json={'market_on': False},
+                                        headers={'X-Market-Id': m.active})).json()
+            assert result['ok'] and result['market_on'] is False
+            assert not m.engines[m.active].trade_market_on
+            saved = json.loads(m.path.read_text(encoding='utf-8'))['markets']
+            assert [row['trade_market'] for row in saved if row['id'] == m.active] == [False]
+            assert not (await client.post('/api/trade', json={'risk_pct': 'abc'})).json()['ok']
+            result = (await client.post('/api/accounts/select', json={'key': 'kvb2'})).json()
+            assert result['ok'] and result['account']['key'] == 'kvb2' and result['flushed'] == 2
+            assert events == [('flush', '切换账户'), ('switch', 'kvb2')]   # 先收尾再切换
+            server.mt5_trade = None                                     # 模块没就绪时降级不崩
+            missing = (await client.get('/api/accounts')).json()
+            assert missing['ok'] is False and missing['error'] == '交易模块未就绪'
+            assert (await client.get('/api/trade')).json()['enabled'] is False
     asyncio.run(run())

@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Orbitron:wght@500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=21" />
+  <link rel="stylesheet" href="/static/style.css?v=23" />
   <script src="/static/vendor/lightweight-charts.js"></script>
 </head>
 <body>
@@ -75,6 +75,17 @@
       </div>
 
       <div class="top-right">
+        <div class="acct" id="acctBox" title="当前交易账户">
+          <span class="acct-line">
+            <span class="acct-k">账户</span><b id="acctLogin">—</b>
+            <span class="acct-dot">·</span><span class="acct-server" id="acctServer">未连接</span>
+          </span>
+          <span class="acct-line">
+            <span class="acct-k">余额</span><b id="acctBalance">—</b>
+            <span class="acct-dot">·</span><span class="acct-k">可用</span><b id="acctFree">—</b>
+          </span>
+        </div>
+        <span class="live-badge" id="liveBadge" hidden>实盘下单中</span>
         <button class="ai-pill" id="aiPill" title="点击暂停 / 继续 AI">
           <i class="ai-dot"></i>
           <span class="ai-main" id="aiMain">连接中</span>
@@ -205,6 +216,15 @@
       <label for="marketSymbols">品种代码</label>
       <textarea class="txt" id="marketSymbols" rows="2" autofocus required spellcheck="false" aria-describedby="marketSymbolsHint"></textarea>
       <p id="marketSymbolsHint" class="assist-dialog-note">多个品种用空格、逗号或换行分隔。</p>
+      <div id="marketSymbolPick" class="mt5-sym-pick" hidden>
+        <input class="txt" id="marketSymbolSearch" type="search" autocomplete="off" spellcheck="false"
+               placeholder="搜索 MT5 品种，如 XAU / EUR / #AAPL" aria-label="搜索 MT5 品种" />
+        <div class="mt5-sym-head">
+          <span id="marketSymbolCount" class="muted small">已选 0 个</span>
+          <button type="button" class="link-btn" id="marketSymbolClear">清空</button>
+        </div>
+        <div class="mt5-sym-list" id="marketSymbolList" role="group" aria-label="MT5 终端品种列表"></div>
+      </div>
       <fieldset><legend>监控周期（可多选）</legend><div id="marketIntervals"></div></fieldset>
       <p id="marketEstimate" class="assist-dialog-note" role="status"></p>
       <p class="assist-dialog-note">各路独立模拟交易，切换查看不会暂停其他市场。添加后会增加行情请求和模型用量。</p>
@@ -254,6 +274,6 @@
   <div class="toast" id="toast"></div>
 
   <script src="/static/bg.js?v=1"></script>
-  <script src="/static/app.js?v=62"></script>
+  <script src="/static/app.js?v=64"></script>
 </body>
 </html>
