@@ -547,7 +547,7 @@
       const name = `${sourceNames[m.source] || m.source} · ${m.symbol} · ${m.interval}`;
       pick.title = `${name} · ${m.error || phase}${m.last_action ? ' · 最近：' + (ACT[m.last_action] || m.last_action) : ''}`;
       pick.innerHTML = `<span><b>${esc(m.symbol)}</b>${esc(m.interval)}</span>
-        <span><strong>${esc(price)}</strong><small class="${m.position ? 'watch-pos' : m.pending ? 'watch-order' : ''}">${m.position ? '持仓' : m.pending ? '挂单' : '空仓'}</small></span>
+        <span><strong>${esc(price)}</strong><small class="${m.position ? 'watch-pos' : m.pending ? 'watch-order' : 'watch-flat'}">${m.position ? '持仓' : m.pending ? '挂单' : '空仓'}</small></span>
         <span><i class="${m.error ? 'watch-fail' : ''}">${esc(phase)}</i><small>${esc(sourceNames[m.source] || m.source)}</small></span>`;
       remove.disabled = data.markets.length <= 1;
       remove.title = remove.disabled ? '至少保留一个市场' : `移除 ${name}`;
@@ -1147,8 +1147,13 @@
       const lo = Math.min(p.sl, p.tp2, p.entry), hi = Math.max(p.sl, p.tp2, p.entry);
       const pos = v => ((v - lo) / ((hi - lo) || 1) * 100).toFixed(1);
       const buy = p.side === "buy";
-      h = `<div class="card"><div class="card-h"><span class="card-t">POSITION · 模拟持仓</span>
+      const liveTag = p.real
+        ? `<span class="live-chip" title="已在券商账户里真实成交">实盘${p.orphan ? " · 遗留仓" : ""}</span>`
+        : `<span class="sim-chip" title="只在模拟局里，券商账户没有这笔仓位">模拟</span>`;
+      h = `<div class="card"><div class="card-h">
+        <span class="card-t">POSITION · ${p.real ? "真实持仓" : "模拟持仓"}</span>${liveTag}
         <span class="badge ${buy ? "b-buy" : "b-sell"}">${buy ? "多单" : "空单"}${s.tentative_fill ? " · 已成交(收盘确认)" : ""}</span></div>
+        ${p.real ? `<div class="muted small mono">券商 #${p.live_ticket ?? "—"} · ${p.live_volume ?? "—"} 手</div>` : ""}
         <div class="muted small">浮动盈亏</div>
         <div class="bigR" style="color:${R >= 0 ? C.up : C.down}">${R >= 0 ? "+" : ""}${R.toFixed(2)} R</div>
         <div class="bar-track" style="background:linear-gradient(90deg, ${buy ? "rgba(255,92,122,.5), rgba(255,255,255,.06) 40%, rgba(46,230,182,.5)" : "rgba(46,230,182,.5), rgba(255,255,255,.06) 60%, rgba(255,92,122,.5)"})">
@@ -1167,8 +1172,11 @@
         <div class="muted small">止盈止损及反向平仓触价即实时结算（不等收盘）；TP1 平一半，剩半仓用原止损扛到 TP2。</div></div>`;
     } else if (o) {
       const dist = s.price != null ? (o.entry - s.price) : null;
-      h = `<div class="card"><div class="card-h"><span class="card-t">ORDER · 挂单中</span>
+      h = `<div class="card"><div class="card-h">
+        <span class="card-t">ORDER · ${o.real ? "真实挂单" : "挂单中"}</span>
+        ${o.real ? `<span class="live-chip" title="已在券商账户里挂出">实盘</span>` : `<span class="sim-chip">模拟</span>`}
         <span class="badge ${o.side === "buy" ? "b-buy" : "b-sell"}">${o.kind === "stop" ? "突破单" : "限价单"} · ${o.side === "buy" ? "多" : "空"}</span></div>
+        ${o.real ? `<div class="muted small mono">券商 #${o.live_ticket ?? "—"}</div>` : ""}
         <div class="kv"><div><span>挂单价</span><b class="c-entry">${fx(o.entry)}</b></div>
         <div><span>距现价</span><b>${dist == null ? "—" : (dist >= 0 ? "+" : "") + dist.toFixed(2)}</b></div>
         <div><span>止损</span><b class="c-sl">${fx(o.sl)}</b></div>

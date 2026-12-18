@@ -1570,6 +1570,16 @@ class LiveEngine:
             now = time.time() + (skew() if skew else 0.0)
             countdown = int(self.forming["time"] + self.tf_sec - now) if self.forming else None
             pos_v, pend_v, tent = self._view_pos_pend(st)
+            # 页面上要能分辨"这是真单还是只在模拟局里"：用桥接记账（券商 ticket）来判断
+            bridge_view = _bridge_view(self)
+            live_pos = bridge_view.get("position") or {}
+            live_ord = bridge_view.get("order") or {}
+            if pos_v is not None:
+                pos_v = dict(pos_v, real=bool(live_pos), live_ticket=live_pos.get("ticket"),
+                             live_volume=live_pos.get("volume"),
+                             orphan=bool(live_pos.get("orphan")))
+            if pend_v is not None:
+                pend_v = dict(pend_v, real=bool(live_ord), live_ticket=live_ord.get("ticket"))
             ub, lb = (r.upper_band, r.lower_band) if r else (None, None)
             if plan is not None and ub is None and r.skip_left == 0 and self.m15 is not None:
                 half = C.ATR_MULT * float(self.m15["atr"].iloc[-1])   # 区间还没激活：用最新 ATR 预览
@@ -1596,7 +1606,7 @@ class LiveEngine:
                 "error": '模拟局存档未成功，暂停推进并重试，请检查磁盘。' if self._save_failed else self.error,
                 "connectivity_failed": self.connectivity_failed,
                 "trade_market": self.trade_market_on,
-                "trade_live": _bridge_view(self),
+                "trade_live": bridge_view,
                 "ai": {"paused": self.paused, "busy": self.ai_busy, "task": self.ai_task,
                        "phase": r.phase if r else "planning",
                        "skip_left": r.skip_left if r else 0,
