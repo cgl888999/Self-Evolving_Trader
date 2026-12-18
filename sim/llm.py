@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 
 from . import request_policy, free_pool, _channels
+from .config import DATA_DIR as _DATA_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +19,7 @@ _LEGACY_BASE, _LEGACY_MODEL = request_policy.defaults()
 _KEY_FILE = Path(r"D:\cl") / ("command" + "code_key.txt")
 
 # 运行时覆盖（来自设置页），空串/None 表示用默认。
-_CFG_FILE = Path(__file__).resolve().parent.parent / "web" / ".model_cfg.json"
+_CFG_FILE = _DATA_DIR / "web" / ".model_cfg.json"
 OVERRIDE_BASE: str = ""
 OVERRIDE_MODEL: str = ""
 OVERRIDE_KEY: str = ""

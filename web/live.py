@@ -36,15 +36,15 @@ from . import live_checkpoint as checkpoint
 from .trading_bridge import TradingBridge
 
 ROOT = C.ROOT
-LIVE_EP_DIR = ROOT / "episodes_live"
-LIVE_CARDS_DIR = ROOT / "knowledge" / "cards_live"
+LIVE_EP_DIR = C.DATA_DIR / "episodes_live"
+LIVE_CARDS_DIR = C.DATA_DIR / "knowledge" / "cards_live"
 BOOT_M15 = 600
 BOOT_H1 = 300
 POLL_SEC = 1.5
 MAX_CATCHUP = 8          # 较长积压仅补算已有订单，不追发过期信号
 
 
-SETTINGS_FILE = Path(__file__).resolve().parent / ".live_settings.json"   # 设置页的值存盘（已 gitignore）
+SETTINGS_FILE = C.DATA_DIR / "web" / ".live_settings.json"   # 设置页的值存盘（已 gitignore）
 
 
 _FEISHU_URL = re.compile(r"https://open\.feishu\.cn/open-apis/bot/v2/hook/[A-Za-z0-9_-]{1,128}")
@@ -267,8 +267,8 @@ def saved_market(path: Path | None = SETTINGS_FILE) -> tuple[str, str, str]:
 
 
 class LiveEngine:
-    # 周期标签和高周期行情提供器仍由 sim 进程共享，锁顺序：context → market → lock。
-    _context_lock = threading.RLock()
+    # 周期标签和高周期行情提供器已改成线程内独立（见 sim/config.py、sim/data.py），
+    # 所以每个引擎各用一把上下文锁：只与自己线程池内的切换互斥，市场之间并行跑 AI。
 
     def __init__(self, symbol: str | None = None, interval: str = "15m",
                  settings_path: Path | None = SETTINGS_FILE, heat_cache: Path | None = HEAT.CACHE_FILE,
@@ -286,6 +286,7 @@ class LiveEngine:
         self.symbol = symbol if symbol is not None else _presets(source)[0]
         self.source = source
         self._market_lock = threading.Lock()  # 切源与 AI 推进互斥；不会在持锁时等待行情
+        self._context_lock = threading.RLock()  # 只保护本引擎的线程上下文
         self.interval = interval
         self.high_interval = C.TF_PAIR[interval] if instance_id else C.set_timeframe(interval)
         self.tf_sec = C.TF_SECONDS[interval]
@@ -391,8 +392,9 @@ class LiveEngine:
             self._load_pending()
 
     def _activate_context(self):
+        # 只影响当前线程：多市场并行时各线程各用各的周期与 H1 钩子
         self.high_interval = C.set_timeframe(self.interval)
-        D.H1_PROVIDER = self._h1_provider
+        D.set_h1_provider(self._h1_provider)
 
     def start(self):
         with self.lock:
@@ -739,6 +741,9 @@ class LiveEngine:
         while not self._stop_event.is_set():
             self._poll_wakeup.clear()
             try:
+                # 周期/H1 钩子是线程内独立的：行情线程每轮先给自己的线程上下文打上标记，
+                # 否则 _check_labels 这类在行情线程里跑的逻辑会用到别的市场的周期。
+                self._activate_context()
                 self._apply_account_change()
                 self._apply_switch()
                 if self.m15 is None:
@@ -965,6 +970,31 @@ class LiveEngine:
         msg = self._build_exit_msg(previous_done, previous_half_closed, bar_close)
         if msg:
             self._dispatch_feishu([msg], name="feishu-exit-notify")
+
+    def request_analysis(self) -> dict:
+        """「立即分析」：把最近这根已收盘 K 线当成刚收盘，走一次和收盘完全一样的决策流程。
+
+        不绕过任何既有规则：暂停中、正在跳过、已有挂单/持仓、这根已经决策过，都会被挡下来
+        并给出明确原因，而不是静默无反应。
+        """
+        if self.m15 is None or self.forming is None:
+            return {"ok": False, "error": "行情还没准备好，请稍等"}
+        if self.paused:
+            return {"ok": False, "error": "AI 已暂停，先点顶栏的继续再分析"}
+        runner = self.runner
+        if runner is not None and not runner.done:
+            if runner.skip_left:
+                return {"ok": False, "error": f"本局正在跳过 {runner.skip_left} 根，暂不分析"}
+            if runner.phase != "waiting":
+                return {"ok": False, "error": "当前已有挂单或持仓，决策按每根收盘继续推进"}
+            with self.lock:
+                last = int(self.m15["time"].iloc[-1])
+            if self._last_action_time == last:
+                return {"ok": False, "error": "这根 K 线已经分析过了，等下一根收盘"}
+        with self.lock:
+            self._decision_requested = True
+        self._worker_wakeup.set()
+        return {"ok": True, "message": "已请求立即分析"}
 
     def _decide_latest_close(self, df):
         """仅绕过等区间，不绕过暂停、跳过或已处理的收盘线。"""

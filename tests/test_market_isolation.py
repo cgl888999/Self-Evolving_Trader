@@ -14,9 +14,7 @@ from web import live, live_checkpoint
 def make(tmp_path, monkeypatch):
     monkeypatch.setattr(live, 'LIVE_EP_DIR', tmp_path / 'episodes')
     monkeypatch.setattr(live, 'LIVE_CARDS_DIR', tmp_path / 'cards')
-    for name in ('BASE_TF_SEC', 'BASE_TF_LABEL', 'HIGH_TF_SEC', 'HIGH_TF_LABEL'):
-        monkeypatch.setattr(C, name, getattr(C, name))
-    monkeypatch.setattr(D, 'H1_PROVIDER', D.H1_PROVIDER)
+    # 周期上下文与 H1 钩子现在是线程内独立的，不再需要在这里兜全局值
     monkeypatch.setattr(live.AIDecider, 'plan', Mock(return_value=ZonePlan('震荡区间', 120, 80)))
     monkeypatch.setattr(live.AIDecider, 'decide', Mock(return_value=BarDecision(
         'place_stop', 'buy', 102, 98, 106, 110)))
@@ -57,43 +55,37 @@ def test_two_saved_positions_and_context(make):
         live_checkpoint.restore(make('m3', '1h'), b._checkpoint_path, b.m15)
 
 
-def test_workers_serialize_without_blocking_new_engine_or_leaking_context(make):
+def test_markets_run_ai_concurrently_without_cross_talk(make):
+    """多市场必须**并行**跑 AI：A 卡在决策中途时，B 要能进自己的决策；
+    同时每个线程只能看到自己市场的周期与 H1 钩子（不能串台）。"""
     a, b = make('m1', '5m'), make('m2', '1h')
-    entered, release, completed = threading.Event(), threading.Event(), threading.Event()
-    observations = []
+    a_in, b_in, release = threading.Event(), threading.Event(), threading.Event()
+    seen = {}
 
-    def sample():
-        observations.append((C.BASE_TF_LABEL, C.HIGH_TF_LABEL, C.BASE_TF_SEC,
-                             D.H1_PROVIDER(100000, 1).close.iloc[0]))
+    def step_for(kind, entered):
+        def step():
+            seen[kind] = (C.BASE_TF_LABEL, C.HIGH_TF_LABEL, C.BASE_TF_SEC,
+                          D.H1_PROVIDER(100000, 1).close.iloc[0])
+            entered.set()
+            release.wait(5)
+            return 30
+        return step
 
-    def first():
-        sample()
-        entered.set()
-        release.wait(5)
-        sample()
-        return 30
-
-    def second():
-        sample()
-        completed.set()
-        return 30
-
-    a._worker_step, b._worker_step = first, second
+    a._worker_step, b._worker_step = step_for('a', a_in), step_for('b', b_in)
     for e in (a, b):
         e._poll_loop = e._capture_loop = lambda: None
     try:
         a.start()
-        assert entered.wait(3)
+        assert a_in.wait(3), 'A 没有进入决策'
         b.start()
-        make('m3', '30m')  # 添加另一路不能改写正在运行的上下文
-        assert not completed.wait(.05)
-        release.set()
-        assert completed.wait(3)
+        make('m3', '30m')          # 新增一路不能改写正在跑的上下文
+        assert b_in.wait(3), 'B 被 A 阻塞：AI 决策仍是串行的'
     finally:
         release.set()
         a.stop()
         b.stop()
-    assert observations == [('5m', '30m', 300, 300)] * 2 + [('1h', '4h', 3600, 3600)]
+    assert seen['a'] == ('5m', '30m', 300, 300)
+    assert seen['b'] == ('1h', '4h', 3600, 3600)
     assert not any(t.is_alive() for e in (a, b) for t in e._threads)
 
 

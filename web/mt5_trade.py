@@ -22,8 +22,12 @@ from pathlib import Path
 _LOG = logging.getLogger(__name__)
 
 _WEB_DIR = Path(__file__).resolve().parent
-ACCOUNTS_FILE = _WEB_DIR / ".mt5_accounts.json"   # 账户注册表（只存路径，已 gitignore）
-TRADE_CFG_FILE = _WEB_DIR / ".trade_cfg.json"     # 实盘开关与风险配置（已 gitignore）
+try:                                  # 可写数据目录：打包后由启动器指到 exe 同级的 data/
+    from sim.config import DATA_DIR as _DATA_DIR
+except Exception:                     # noqa: BLE001 —— 极端情况下退回代码目录
+    _DATA_DIR = _WEB_DIR.parent
+ACCOUNTS_FILE = _DATA_DIR / "web" / ".mt5_accounts.json"   # 账户注册表（只存路径，已 gitignore）
+TRADE_CFG_FILE = _DATA_DIR / "web" / ".trade_cfg.json"     # 实盘开关与风险配置（已 gitignore）
 
 DEFAULT_ACCOUNT_KEY = "kvb"
 DEFAULT_TERMINALS = (

@@ -803,7 +803,9 @@
     if (s.error && !s.connectivity_failed) toast(s.error);
   }
 
-  function setAi({ main, sub, cls = "", err }) {
+  function setAi({ main, sub, cls = "", err, busy = false }) {
+    const analyze = $("analyzeBtn");
+    if (analyze) analyze.disabled = !!busy || !!err;
     const pill = $("aiPill");
     pill.className = "ai-pill " + (err ? "err" : cls);
     $("aiMain").textContent = err ? "连接异常" : main;
@@ -870,13 +872,14 @@
       lastPrice = s.price;
     }
     const a = s.ai;
-    if (a.paused) setAi({ main: "AI 已暂停", sub: "点击继续", cls: "paused" });
-    else if (a.recovering) setAi({ main: "恢复模拟局", sub: `剩 ${a.recovering} 根 · 只执行原订单`, cls: "busy" });
-    else if (a.busy) setAi({ main: "AI 思考中", sub: a.task, cls: "busy" });
+    const busy = !!a.busy || !!a.recovering;      // 忙的时候禁用「立即分析」，避免重复触发
+    if (a.paused) setAi({ main: "AI 已暂停", sub: "点击继续", cls: "paused", busy });
+    else if (a.recovering) setAi({ main: "恢复模拟局", sub: `剩 ${a.recovering} 根 · 只执行原订单`, cls: "busy", busy });
+    else if (a.busy) setAi({ main: "AI 思考中", sub: a.task, cls: "busy", busy });
     else {
       const sub = { waiting: "等价格碰区间", skipping: `铁丝网 · 跳过剩 ${a.skip_left} 根`,
                     engaged: "下一根收盘决策", planning: "准备开局" }[a.phase] || a.phase;
-      setAi({ main: a.phase === "skipping" ? "AI 观望" : "AI 待命", sub });
+      setAi({ main: a.phase === "skipping" ? "AI 观望" : "AI 待命", sub, busy });
     }
     if (s.countdown != null) {
       $("cdNum").textContent = `${pad(Math.floor(s.countdown / 60))}:${pad(s.countdown % 60)}`;
@@ -1273,12 +1276,55 @@
     mask.querySelector(".support-close").onclick = close;
   }
 
+  // ---- 实盘战绩（只算本程序开的单，按 magic 识别）----
+  function statsHtml(st, days) {
+    const head = `<div class="card-h"><span class="card-t">STATS · 实盘战绩</span>`
+      + `<span class="muted small">近 ${days} 天 · 仅本程序的单</span></div>`;
+    if (!st || st.ok === false) {
+      return `<div class="card trade-card">${head}<div class="set-hint">`
+        + `${esc((st && st.error) || "暂时读不到成交记录（终端未连接或没有成交）")}</div></div>`;
+    }
+    const pct = (Number(st.win_rate || 0) * 100).toFixed(1);
+    const payoff = st.payoff == null ? "—" : Number(st.payoff).toFixed(2);
+    const pf = st.profit_factor == null ? "—" : Number(st.profit_factor).toFixed(2);
+    const cls = v => (Number(v) >= 0 ? "c-tp" : "c-sl");
+    const rows = (st.by_interval || []).map(x => `<tr><td>${esc(x.name)}</td><td>${x.trades}</td>`
+      + `<td>${(Number(x.win_rate || 0) * 100).toFixed(1)}%</td>`
+      + `<td class="${cls(x.net)}">${money(x.net)}</td></tr>`).join("");
+    return `<div class="card trade-card">${head}
+      <div class="kv">
+        <div><span>笔数</span><b>${st.trades}</b></div>
+        <div><span>胜率</span><b>${pct}%</b></div>
+        <div><span>盈亏比</span><b>${payoff}</b></div>
+        <div><span>盈利因子</span><b>${pf}</b></div>
+      </div>
+      <div class="kv">
+        <div><span>净盈亏</span><b class="${cls(st.net)}">${money(st.net)}</b></div>
+        <div><span>平均盈利</span><b>${money(st.avg_win)}</b></div>
+        <div><span>平均亏损</span><b>${money(st.avg_loss)}</b></div>
+        <div><span>最好 / 最差</span><b class="small">${money(st.best)} / ${money(st.worst)}</b></div>
+      </div>
+      ${rows ? `<table class="stats-table"><thead><tr><th>周期</th><th>笔数</th><th>胜率</th><th>净盈亏</th></tr></thead><tbody>${rows}</tbody></table>` : ""}
+      <div class="set-hint">按 magic 区间识别本程序的单，手工单和其它 EA 不计入。盈亏为券商口径（含手续费与隔夜利息）。</div>
+    </div>`;
+  }
+
+  async function loadStats(days = 90) {
+    try {
+      const res = await fetch(`/api/trade-stats?days=${encodeURIComponent(days)}`, { cache: "no-store" });
+      return await res.json();
+    } catch {
+      return null;
+    }
+  }
+
   async function loadSettings(config) {
     const current = view;
     const cfg = config || await readView('/api/config');
     if (view !== current || !cfg || !matchesView(cfg)) return;
     CFG = cfg;
-    const acct = await loadAccounts();
+    const statsDays = 90;
+    const [acct, stats] = await Promise.all([loadAccounts(), loadStats(statsDays)]);
     if (view !== current) return;      // 等账户期间切了市场，本轮作废
     const acctRows = Array.isArray(acct.accounts) ? acct.accounts : [];
     const acctActive = acct.active || {};
@@ -1343,6 +1389,7 @@
           <div class="set-hint">只对当前市场生效：关掉后这个市场继续模拟但不碰真实账户，其它市场不受影响。只有数据源是 MT5 的市场才会真实下单。</div>
         </div>
         <div class="set-hint settings-footer">风险自担：真实订单会直接发到上方的交易账户，模拟状态和券商对账有不同的地方以券商为准。</div></div>
+      ${statsHtml(stats, statsDays)}
 
       <div class="card"><div class="card-h"><span class="card-t">ASSIST · AI 辅助数据</span>
         <span class="muted small">仅币安可用</span></div>
@@ -1494,7 +1541,25 @@
     };
     $("setTf").onchange = () => applyMarket({ interval: $("setTf").value });
 
-    /* ---- 实盘下单：账户切换 / 全局开关 / 风险 / 本市场开关 ---- */
+    /* ---- 立即分析：等同这根 K 线刚收盘，走同一条决策流程 ---- */
+  $("analyzeBtn").onclick = async () => {
+    const btn = $("analyzeBtn");
+    if (btn.disabled) return;
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "分析中…";
+    try {
+      const res = await fetch("/api/analyze", { method: "POST", headers: marketHeaders() });
+      const data = await res.json();
+      toast((data && (data.ok ? data.message : data.error)) || "触发分析失败");
+    } catch {
+      toast("触发分析失败，请检查服务连接");
+    } finally {
+      setTimeout(() => { btn.textContent = label; btn.disabled = false; }, 1200);
+    }
+  };
+
+  /* ---- 实盘下单：账户切换 / 全局开关 / 风险 / 本市场开关 ---- */
     const syncTradeBadge = () => {
       const el = $("tradeState"), input = $("setTrade");
       if (!el || !input) return;

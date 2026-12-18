@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Orbitron:wght@500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=23" />
+  <link rel="stylesheet" href="/static/style.css?v=25" />
   <script src="/static/vendor/lightweight-charts.js"></script>
 </head>
 <body>
@@ -86,6 +86,8 @@
           </span>
         </div>
         <span class="live-badge" id="liveBadge" hidden>实盘下单中</span>
+        <button class="icon-btn analyze-btn" id="analyzeBtn"
+                title="立即分析一次：等同最近这根 K 线刚收盘，走完全相同的决策流程">立即分析</button>
         <button class="ai-pill" id="aiPill" title="点击暂停 / 继续 AI">
           <i class="ai-dot"></i>
           <span class="ai-main" id="aiMain">连接中</span>
@@ -274,6 +276,6 @@
   <div class="toast" id="toast"></div>
 
   <script src="/static/bg.js?v=1"></script>
-  <script src="/static/app.js?v=64"></script>
+  <script src="/static/app.js?v=66"></script>
 </body>
 </html>

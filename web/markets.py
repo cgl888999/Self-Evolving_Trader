@@ -13,7 +13,7 @@ from pathlib import Path
 from sim import config as C
 from . import live, live_checkpoint
 
-SETTINGS_FILE = Path(__file__).with_name('.multi_settings.json')
+SETTINGS_FILE = C.DATA_DIR / 'web' / '.multi_settings.json'
 # 不再限制 12 个市场，但每个市场各起一套线程并按 1.5s 各轮询一次行情，
 # 线程数、内存和接口请求量都随市场数线性增长，所以留一个可配置的安全上限：
 # 默认值够日常使用，确实要更多可用环境变量 CGL_MAX_MARKETS 放大，但不超过硬上限。

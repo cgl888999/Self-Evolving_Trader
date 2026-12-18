@@ -90,3 +90,49 @@ def test_pause_skip_and_stale(live):
     e.ai.decide.side_effect = advance
     e._worker_step()
     assert not e.runner.state.pending and not e.ai_busy
+
+
+# ---------------- 立即分析 ----------------
+
+def test_request_analysis_rejects_when_paused(live):
+    live.paused = True
+    assert live.request_analysis()["ok"] is False
+
+
+def test_request_analysis_rejects_while_skipping(live):
+    live.paused = False
+    live.runner.skip_left = 3
+    r = live.request_analysis()
+    assert r["ok"] is False and "跳过" in r["error"]
+
+
+def test_request_analysis_rejects_when_not_waiting(live):
+    live.paused = False
+    live.runner.state.position = free_position()
+    live.runner.engaged = True          # phase 由 engaged 推导，已有挂单/持仓时为 engaged
+    assert live.runner.phase != "waiting"
+    r = live.request_analysis()
+    assert r["ok"] is False and "挂单或持仓" in r["error"]
+
+
+def test_request_analysis_rejects_already_decided_bar(live):
+    live.paused = False
+    live._last_action_time = int(live.m15["time"].iloc[-1])
+    r = live.request_analysis()
+    assert r["ok"] is False and "已经分析" in r["error"]
+
+
+def test_request_analysis_sets_flag_when_clean(live):
+    live.paused = False
+    live._last_action_time = None
+    live.runner.skip_left = 0
+    live._worker_wakeup = Mock()
+    r = live.request_analysis()
+    assert r["ok"] is True
+    assert live._decision_requested is True
+    assert live._worker_wakeup.set.called
+
+
+def free_position():
+    from sim.engine import Position
+    return Position("buy", 100.0, 90.0, 110.0, 120.0)

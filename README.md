@@ -186,6 +186,39 @@ episodes/       回测局 97 个；episodes_live/ 实盘局（目前 0 个，端
 
 多市场默认开启（`sim/config.py` 的 `MULTI_MARKET_ENABLED`），上限 `CGL_MAX_MARKETS` 环境变量可调（默认 64）。
 
+**各市场并行分析**：每个市场一套「行情线程 + AI 线程」，互不阻塞。周期标签（`C.BASE_TF_LABEL` 等）和 H1 行情钩子（`D.H1_PROVIDER`）都改成**线程内独立**（模块级 `__getattr__` 代理，调用方写法不用变），所以 A 市场在跑 5m 决策时，B 市场能同时跑 1h 决策，且各自的周期不会串台。代价是 N 个市场 = 最多 N 个并发模型请求，注意限流和费用。
+
+### 立即分析
+
+顶栏「立即分析」按钮（`POST /api/analyze`）：把最近这根**已收盘** K 线当成刚收盘，立刻走一次和收盘完全一样的决策流程——同样的提示词、同样的规则校验、同样的下单/挂单、同样的通知。
+
+不绕过任何既有规则，触发不了时会明确告诉你原因：AI 暂停中、本局正在跳过、已有挂单或持仓（决策按收盘继续）、这根已经决策过。AI 思考期间按钮会禁用，避免重复触发。
+
+### 实盘战绩统计
+
+设置页顶部的「STATS · 实盘战绩」卡片：笔数、胜率、盈亏比、盈利因子、净盈亏、平均盈亏、最好/最差，以及按周期的分组。接口 `GET /api/trade-stats?days=90`。
+
+- **只算本程序开的单**：按 `magic` 区间（770100–870099）过滤，手工单和其它 EA 的 magic 不会混进来。
+- 一笔仓位会拆成多条 deal（开仓/平仓/部分平），按 `position_id` 归并后再把 `profit + commission + swap + fee` 加总，才是这一笔的真实盈亏。
+- **查历史必须用服务器时间**：券商服务器时区和本机不同时，直接用本机 `now` 当 `history_deals_get` 的上界会把最近几小时的成交排除掉（时间戳比 now 还"晚"）。实现里两头各放宽 14 小时规避。
+
+### 重启后接管
+
+- 停机前有活动局：checkpoint 恢复后，桥接按 magic 认领券商侧的挂单/持仓，继续按本策略管理（止损、TP1 半仓、TP2、平仓）。
+- checkpoint 丢了但券商还挂着本策略的仓位：启动后自动认领为「遗留持仓」，带着券商侧的止损止盈继续跑；模拟局开会后按新局决策，**不会被误平**。
+- 认领前会校验票号是否属于本策略的 magic 区间——切换账户后旧 ticket 可能撞上别人的单号，不属于就绝不动。
+
+### Windows 打包
+
+```powershell
+packaging\build.bat                    # 或在项目根目录：
+python -m PyInstaller packaging/SelfEvolvingTrader.spec --noconfirm
+```
+
+产物 `dist\SelfEvolvingTrader\SelfEvolvingTrader.exe`，双击即启动并自动打开浏览器。
+可写数据（设置、账户、经验卡、实盘局）放在 **exe 同级的 `data\`** 目录，不污染安装目录；代码目录只读也能跑。
+端口用环境变量 `CGL_PORT` 改，`CGL_OPEN_BROWSER=0` 可以不自动开浏览器。
+
 真机验证脚本（会真的下单，只手动跑）：
 ```powershell
 python tests\mt5_live_smoke.py            # 只读：账户信息 + order_check 干跑

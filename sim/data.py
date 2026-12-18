@@ -2,13 +2,27 @@
 from __future__ import annotations
 import functools
 import os
+import threading
 import numpy as np
 import pandas as pd
 from . import config as C
 
-# 实盘钩子：设为 callable(m15_close_time_s, n) -> DataFrame 时，
+# 实盘钩子：设一个 callable(m15_close_time_s, n) -> DataFrame 时，
 # h1_closed_before 改从它取 H1（例如币安实时 K 线）。回测时保持 None。
-H1_PROVIDER = None
+#
+# 多市场并行时每个市场各有自己的钩子，所以按线程隔离；外部照旧用 D.H1_PROVIDER 读。
+_h1_local = threading.local()
+
+
+def __getattr__(name):
+    if name == "H1_PROVIDER":
+        return getattr(_h1_local, "provider", None)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def set_h1_provider(provider):
+    """只为**当前线程**设置 H1 行情提供器。"""
+    _h1_local.provider = provider
 
 
 def replay_market():
@@ -67,8 +81,9 @@ def h1_closed_before(m15_time_s: int, n: int | None = None) -> pd.DataFrame:
     防未来函数：只要 close_time <= m15_time_s 的 H1（当前还在走的那根 H1 不给）。
     m15_time_s 用该 M15 根的收盘时间(time+900)判断。
     实盘时设置 H1_PROVIDER 钩子，改从实时行情取。"""
-    if H1_PROVIDER is not None:
-        return H1_PROVIDER(m15_time_s, n)
+    provider = getattr(_h1_local, "provider", None)
+    if provider is not None:
+        return provider(m15_time_s, n)
     h = load_h1()
     closed = h[h["close_time"] <= m15_time_s]
     if n:

@@ -4,6 +4,10 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# 可写数据目录。默认就是仓库根目录（行为不变）；打包成 exe 后由启动器用
+# CGL_DATA_DIR 指到 exe 同级的 data 目录，避免往只读的安装目录里写。
+import os as _os
+DATA_DIR = Path(_os.environ.get("CGL_DATA_DIR") or ROOT)
 
 # 同时监控多个市场（多品种 × 多周期）。每路都会独立跑 AI 并发下单，注意模型费用与保证金。
 MULTI_MARKET_ENABLED = True
@@ -16,20 +20,30 @@ TICK_PRICE_SCALE = 100.0        # tick 里的 bid_p/ask_p 要除以这个数
 
 # 产物路径
 SEED_DIR = ROOT / "knowledge" / "seed"
-CARDS_DIR = ROOT / "knowledge" / "cards"
-EPISODES_DIR = ROOT / "episodes"
+CARDS_DIR = DATA_DIR / "knowledge" / "cards"
+EPISODES_DIR = DATA_DIR / "episodes"
 EPISODES_CSV = ROOT / "episodes.csv"
 
 # 市场周期（五类）
 CYCLES = ["极速上涨", "极速下跌", "上涨通道", "下跌通道", "震荡区间"]
 
 # ---- 周期配置 ----
-# 当前周期(主图,逐根决策) 与 大周期(定方向) 的秒数。
-# 回测默认 M15 + H1，保持历史行为不变；实盘按所选周期覆盖。
-BASE_TF_SEC = 900       # 当前周期每根秒数（M15=900）
-HIGH_TF_SEC = 3600      # 大周期每根秒数（H1=3600）
-BASE_TF_LABEL = "M15"   # 显示用；品种不告诉 AI，但周期可以
-HIGH_TF_LABEL = "H1"
+# 当前周期(主图,逐根决策) 与 大周期(定方向) 的秒数与标签。
+#
+# 多市场并行时，每个市场的 AI 线程用的周期不一样：A 市场 5m、B 市场 1h 会同时跑。
+# 所以这四个值**必须是线程内独立**的，不能是进程全局，否则会把别的市场的周期串进来。
+# 用模块级 __getattr__ 做代理，读取处照旧写 C.BASE_TF_LABEL，不用改。
+import threading as _threading
+
+_tf_local = _threading.local()
+_TF_DEFAULTS = {"BASE_TF_SEC": 900, "HIGH_TF_SEC": 3600,
+                "BASE_TF_LABEL": "M15", "HIGH_TF_LABEL": "H1"}
+
+
+def __getattr__(name):
+    if name in _TF_DEFAULTS:
+        return getattr(_tf_local, name, _TF_DEFAULTS[name])
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # 当前周期 -> 自动配的大周期（币安 interval 名）
 TF_PAIR = {
@@ -39,13 +53,12 @@ TF_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600,
               "2h": 7200, "4h": 14400, "1d": 86400}
 
 def set_timeframe(base_interval: str):
-    """实盘切周期时调用：设置 BASE/HIGH 的秒数与标签。"""
-    global BASE_TF_SEC, HIGH_TF_SEC, BASE_TF_LABEL, HIGH_TF_LABEL
+    """切周期：只在**当前线程**生效（多市场并行时各线程各用各的周期）。"""
     high_interval = TF_PAIR.get(base_interval, "1h")
-    BASE_TF_SEC = TF_SECONDS[base_interval]
-    HIGH_TF_SEC = TF_SECONDS[high_interval]
-    BASE_TF_LABEL = base_interval
-    HIGH_TF_LABEL = high_interval
+    _tf_local.BASE_TF_SEC = TF_SECONDS[base_interval]
+    _tf_local.HIGH_TF_SEC = TF_SECONDS[high_interval]
+    _tf_local.BASE_TF_LABEL = base_interval
+    _tf_local.HIGH_TF_LABEL = high_interval
     return high_interval
 
 # 预设品种（也可手动输入，程序会去币安核对）

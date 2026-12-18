@@ -23,6 +23,7 @@ from sim import config as C
 from sim.config import CYCLES
 from web.card_browser import browse_cards
 from web import live as live_mod
+from web import trade_stats
 from web.live import LiveEngine, flush_all_trades, saved_market
 
 try:                      # 交易模块由另一路并行开发，未就绪时不能让整个服务起不来
@@ -234,6 +235,23 @@ async def api_switch(req: Request):
     if manager is not None:
         return await run_in_threadpool(manager.set_config, body, req.headers.get('x-market-id'), switch_only=True)
     return JSONResponse(engine.request_switch(body.get("symbol"), body.get("interval"), body.get("source")))
+
+
+@app.post("/api/analyze")
+async def api_analyze(req: Request):
+    """立即分析一次：等同这根 K 线刚收盘，走完全相同的决策流程。"""
+    target = _market_target(req.headers.get('x-market-id'))
+    try:
+        result = await run_in_threadpool(target.request_analysis)
+    except Exception as exc:                     # noqa: BLE001
+        return JSONResponse({"ok": False, "error": f"触发分析失败：{exc}"})
+    return JSONResponse(result)
+
+
+@app.get("/api/trade-stats")
+def api_trade_stats(days: int = 90):
+    """本程序开的单的战绩统计（按 magic 区间识别，不含手工单和其它 EA）。"""
+    return JSONResponse(trade_stats.summary(days))
 
 
 @app.get("/api/symbols")

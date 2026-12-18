@@ -60,3 +60,9 @@ sim/backtest_exit.py
 /sim/rebuild_cards.py
 .claude/plans/myagents/
 .claude/
+
+# 打包产物与运行数据
+dist/
+build/
+data/
+*.spec.bak

@@ -491,3 +491,18 @@ def test_never_closes_ticket_it_does_not_own(env):
     env.bridge.sync()
     assert not any(c[0] == "close_position" for c in env.fake.calls)
     assert env.bridge.snapshot()["position"] is None
+
+
+def test_orphan_position_is_not_closed_by_sim_absence(env):
+    """重启前遗留的持仓被接管后，绝不能因为"模拟局没有仓位"就平掉（真金白银）。"""
+    env.fake.positions[777] = {"ticket": 777, "symbol": "XAUUSD", "volume": 0.01,
+                               "price_open": 3600.0, "sl": 3580.0, "tp": 3640.0, "side": "buy"}
+    env.engine.runner.state.position = None
+    env.engine.runner.ep = None            # 没有模拟局，只能被动监控
+    for _ in range(3):
+        env.bridge._next_orphan = 0
+        env.bridge._next_reconcile = 0
+        env.bridge.sync()
+    assert not any(c[0] == "close_position" for c in env.fake.calls)
+    assert env.bridge.snapshot()["position"]["orphan"] is True
+    assert env.fake.positions, "遗留持仓必须还在券商侧"

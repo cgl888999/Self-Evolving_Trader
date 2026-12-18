@@ -53,6 +53,7 @@ class TradingBridge:
         self._note = ""
         self._note_t = 0.0
         self._next_reconcile = 0.0
+        self._next_orphan = 0.0       # 接管遗留持仓用独立节流，别和对账互相挤掉
         self._skip_open = None    # 已因"重启后券商无持仓"跳过补单的局号
         self._dropped = None      # 被券商丢弃的挂单签名：同一意图不再重挂
         self._open_fail = 0       # 市价补单连续失败次数
@@ -81,7 +82,8 @@ class TradingBridge:
         with self._lock:
             return {"order": dict(self._order) if self._order else None,
                     "position": dict(self._pos) if self._pos else None,
-                    "enabled": enabled}
+                    "enabled": enabled,
+                    "orphan": bool(self._pos and self._pos.get("orphan"))}
 
     def reset(self, *, cancel: bool = False):
         """换市场/换账户：先尽力收尾，收不掉就保留记录等下次处理，绝不无声丢弃。"""
@@ -126,11 +128,17 @@ class TradingBridge:
         if e.source != "mt5":
             return
         runner = e.runner
-        if runner is None:
-            return
         if not self._sync_lock.acquire(blocking=False):
             return                          # 另一次同步正在进行，跳过本轮
         try:
+            if runner is None:
+                # 还没有模拟局（比如没填模型 Key、或刚开局失败），但券商侧可能还挂着
+                # 重启前开的单：照样要认领，否则这笔仓位就彻底没人管了。
+                if self._pos is None:
+                    self._maybe_adopt_orphan()
+                else:
+                    self._maybe_reconcile()
+                return
             st = state if state is not None else runner.state
             done = bool(getattr(runner, "done", False))
             # 补抓历史 K 线期间：只做收尾，不发新单
@@ -138,6 +146,10 @@ class TradingBridge:
             self._sync_order(st, allow_open)
             self._sync_position(st, allow_open)
             self._maybe_reconcile()
+            # 模拟局和桥接都不认识、但券商侧还挂着的是「重启前遗留的仓位」，
+            # 必须认领过来，否则它只能靠券商自带的止损止盈，本程序再也不管它了。
+            if st.position is None and self._pos is None:
+                self._maybe_adopt_orphan()
         except Exception as exc:            # 交易链路异常不能拖垮行情/决策线程
             log.exception("交易桥接失败")
             self._say(f"下单链路异常：{exc}")
@@ -271,6 +283,10 @@ class TradingBridge:
             cur = dict(self._pos) if self._pos else None
         if want is None:
             if cur is None:
+                return
+            if cur.get("orphan"):
+                # 遗留持仓：模拟局暂时还没接管它，但**绝不能因为"模拟局没仓"就平掉**。
+                # 它带着券商侧的止损止盈在跑，等模拟局开局后接管，或由自己止盈止损离场。
                 return
             if cur.get("hold"):
                 # 券商成交了、模拟还没跟上：继续尝试把成交灌回模拟局，别急着平
@@ -429,6 +445,67 @@ class TradingBridge:
                              "sim": False, "hold": False}
         if adopt:
             self._say("挂单其实已成交，已接管该持仓")
+
+    # ---------------- 重启接管 ----------------
+    def _maybe_adopt_orphan(self):
+        now = time.time()
+        with self._lock:
+            if now < self._next_orphan:
+                return
+            self._next_orphan = now + RECONCILE_SEC
+        live = self._live_positions()
+        if not live:
+            return
+        position = live[0]
+        adopted = self._adopt_into_sim(position)
+        with self._lock:
+            if self._pos is None:
+                self._pos = {"ticket": position["ticket"],
+                             "volume": float(position.get("volume") or 0.0),
+                             "half_done": False,
+                             "sl": float(position.get("sl") or 0.0) or None,
+                             "tp": float(position.get("tp") or 0.0) or None,
+                             "sim": adopted, "hold": False, "orphan": not adopted}
+        if adopted:
+            self._say("已接管重启前的持仓，继续按本策略管理（止损/止盈/半仓）")
+        else:
+            self._say("发现重启前的遗留持仓，已在监控；模拟局尚未接管（开盘后会按新局决策）")
+
+    def _adopt_into_sim(self, position) -> bool:
+        """把券商持仓还原成模拟局的持仓，让它重新参与策略管理。
+
+        只有止损止盈齐全时才还原：缺一个就没法算风险，硬塞进去会让 R 值失真。
+        """
+        e = self.engine
+        runner = e.runner
+        if runner is None or getattr(runner, "ep", None) is None:
+            return False
+        # 只在该局"还在等价格进区间"且没有挂单时接管：这时候塞进持仓不会打乱撮合
+        if getattr(runner, "phase", "") != "waiting" or runner.state.pending is not None:
+            return False
+        entry = float(position.get("price_open") or 0.0)
+        sl = float(position.get("sl") or 0.0)
+        tp = float(position.get("tp") or 0.0)
+        side = str(position.get("side") or "")
+        if entry <= 0 or sl <= 0 or tp <= 0 or side not in ("buy", "sell"):
+            return False
+        sign = 1 if side == "buy" else -1
+        if (side == "buy" and not sl < entry < tp) or (side == "sell" and not tp < entry < sl):
+            return False
+        from sim.engine import Position
+        risk = abs(entry - sl)
+        pos = Position(side, entry, sl, entry + sign * risk * 1.2, tp,
+                       half_closed=False, initial_risk=risk)
+        with e.lock:
+            if runner.state.position is not None:
+                return False
+            runner.state.risk = risk
+            runner.state.position = pos
+            e._save_active()
+        with self._lock:
+            if self._pos is not None:
+                self._pos.update(orphan=False, sim=True)
+        return True
 
     # ---------------- 对账 ----------------
     def _maybe_reconcile(self):
