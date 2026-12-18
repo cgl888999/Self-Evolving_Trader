@@ -1,10 +1,11 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller 打包定义：onedir（启动快、方便换配置）。
+"""PyInstaller 打包定义：**单文件 exe**。
 
     python -m PyInstaller packaging/SelfEvolvingTrader.spec --noconfirm
 
-产物：dist/SelfEvolvingTrader/SelfEvolvingTrader.exe
-可写数据（设置、账户、经验卡、实盘局）在 exe 同级的 data/ 目录。
+产物：dist/SelfEvolvingTrader.exe（单个文件，可直接拷给别人）
+可写数据（设置、账户、经验卡、实盘局）在 exe 同级的 data/ 目录；
+如果 exe 放在不可写的位置（如 Program Files），自动退回 %LOCALAPPDATA%\\SelfEvolvingTrader\\data。
 """
 from pathlib import Path
 
@@ -13,6 +14,8 @@ ROOT = Path(SPECPATH).resolve().parent   # noqa: F821 —— spec 在 packaging/
 datas = [
     (str(ROOT / "web" / "static"), "web/static"),
     (str(ROOT / "knowledge" / "seed"), "knowledge/seed"),
+    # 经验卡库打包成「出厂卡」：首次启动复制到可写目录，之后由程序自己增删
+    (str(ROOT / "knowledge" / "cards"), "knowledge/cards_seed"),
     (str(ROOT / "viz"), "viz"),
 ]
 
@@ -50,8 +53,10 @@ pyz = PYZ(a.pure)                                # noqa: F821
 exe = EXE(                                       # noqa: F821
     pyz,
     a.scripts,
+    a.binaries,                                  # onefile：依赖和资源都打进这一个 exe
+    a.datas,
     [],
-    exclude_binaries=True,
+    exclude_binaries=False,
     name="SelfEvolvingTrader",
     debug=False,
     bootloader_ignore_signals=False,
@@ -65,12 +70,4 @@ exe = EXE(                                       # noqa: F821
     entitlements_file=None,
 )
 
-coll = COLLECT(                                  # noqa: F821
-    exe,
-    a.binaries,
-    a.datas,
-    strip=False,
-    upx=False,
-    upx_exclude=[],
-    name="SelfEvolvingTrader",
-)
+# onefile 不需要 COLLECT

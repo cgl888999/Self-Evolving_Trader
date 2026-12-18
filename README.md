@@ -215,9 +215,11 @@ packaging\build.bat                    # 或在项目根目录：
 python -m PyInstaller packaging/SelfEvolvingTrader.spec --noconfirm
 ```
 
-产物 `dist\SelfEvolvingTrader\SelfEvolvingTrader.exe`，双击即启动并自动打开浏览器。
-可写数据（设置、账户、经验卡、实盘局）放在 **exe 同级的 `data\`** 目录，不污染安装目录；代码目录只读也能跑。
-端口用环境变量 `CGL_PORT` 改，`CGL_OPEN_BROWSER=0` 可以不自动开浏览器。
+产物是**单个 exe**：`dist\SelfEvolvingTrader.exe`，可以直接拷给别人，双击即启动并自动打开浏览器。
+
+- 可写数据（设置、账户、经验卡、实盘局）放在 **exe 同级的 `data\`**；如果 exe 放在不可写的位置（如 `Program Files`），自动退回 `%LOCALAPPDATA%\SelfEvolvingTrader\data`。
+- 单文件模式每次启动要把资源解压到临时目录，**首次启动约 10–20 秒**（之后由系统缓存加速），这是单文件换来的代价。
+- 端口用环境变量 `CGL_PORT` 改，`CGL_OPEN_BROWSER=0` 可以不自动开浏览器。
 
 真机验证脚本（会真的下单，只手动跑）：
 ```powershell

@@ -484,10 +484,14 @@ details.blk pre { margin: 0; padding: 10px; max-height: 420px; overflow: auto; w
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
 /* 同时监控：未启用时不占用图表高度。 */
-.watch-strip:not([hidden]) { display:flex; flex:none; align-items:center; gap:10px; min-width:0; }
-.watch-label { font-size:12px; flex:none; padding-left:6px; }
+/* 同时监控：市场多了要换行，不再横向滚动 */
+.watch-strip:not([hidden]) { display:flex; flex:none; align-items:flex-start; gap:10px; min-width:0; }
+.watch-label { font-size:12px; flex:none; padding:6px 0 0 6px; }
 .watch-label span { display:block; color:var(--accent); font-size:11px; margin-top:4px; }
-.watch-list { display:flex; flex:1; min-width:0; overflow-x:auto; gap:8px; padding:2px 1px; scrollbar-width:thin; scrollbar-color:var(--border-strong) transparent; }
+/* 换行排列：一行放不下就往下铺，最多三行，再多纵向滚动，别把图表挤没了 */
+.watch-list { display:flex; flex:1 1 auto; min-width:0; flex-wrap:wrap; align-content:flex-start;
+  gap:8px; padding:2px 1px; max-height:232px; overflow-y:auto;
+  scrollbar-width:thin; scrollbar-color:var(--border-strong) transparent; }
 .watch-card { position:relative; flex:0 0 190px; border:1px solid var(--border-strong); border-radius:10px; background:var(--panel); }
 .watch-card:hover { border-color:#48748a; }
 .watch-card.active { border-color:var(--accent); box-shadow:inset 0 5px 18px rgba(94,234,212,.08); background:linear-gradient(145deg,#0c282d,#101927); }
@@ -504,7 +508,7 @@ details.blk pre { margin: 0; padding: 10px; max-height: 420px; overflow: auto; w
 .watch-remove { position:absolute; inset:2px 3px auto auto; width:24px; height:24px; border:0; border-radius:6px; background:none; color:#92a4bc; cursor:pointer; }
 .watch-remove:hover:not(:disabled) { color:#ff8da3; background:#ff5c7a22; }
 .watch-strip :disabled { opacity:.4; cursor:not-allowed; }
-.watch-strip .watch-add { flex:none; justify-content:center; min-width:36px; width:auto; height:36px; font-size:18px; color:var(--accent); }
+.watch-strip .watch-add { flex:none; justify-content:center; min-width:36px; width:auto; height:36px; margin-top:2px; font-size:18px; color:var(--accent); }
 .watch-add span { font-size:12px; }
 @media (max-width: 720px) { .watch-add span { display:none; } }
 .watch-strip :focus-visible { outline:2px solid var(--accent-2); outline-offset:-3px; }
