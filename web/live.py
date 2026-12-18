@@ -1185,6 +1185,11 @@ class LiveEngine:
         def scoped_cards(cycle, around_time=None, market_context=None):
             # 关闭订单流或外部行情缺失时也要按本路过滤带市场标签的卡片。
             context = dict(market_context or {}, source=self.source, symbol=self.symbol, interval=self.interval)
+            # 带上当前价位：经验卡若来自别的品种（价位尺度不同），提示里才能说清
+            try:
+                context.setdefault("price", float(df["close"].iloc[last_idx]))
+            except Exception:
+                pass
             return provider(cycle, around_time, context)
 
         self.ai = AIDecider(card_provider=scoped_cards,

@@ -466,6 +466,26 @@ def _overlaps(card: dict, around_time: int | None) -> bool:
     return abs(ct - around_time) <= C.OVERLAP_EXCLUDE_DAYS * _DAY
 
 
+def _canon_symbol(sym) -> str:
+    """品种名归一：BTCUSDT / BTCUSD / btcusd 视为同一个。"""
+    text = str(sym or "").strip().upper().replace("_", "").replace("-", "")
+    if not text:
+        return ""
+    return text.replace("USDT", "USD")
+
+
+def card_symbol(c: dict) -> str:
+    """这张卡属于哪个品种。
+
+    早期回测卡没有 symbol 字段——那批卡全部产自 XAUUSD（价格 4000 一带）。
+    以前这里不看 symbol，导致黄金的卡被发给 XAGUSD(42)、USDX(106) 这些市场，
+    AI 拿着 4000 的价位当参照，算出来的挂单价直接错一个数量级。
+    """
+    past = c.get("market_context") or {}
+    raw = past.get("symbol") or c.get("symbol") or ""
+    return _canon_symbol(raw) or "XAUUSD"
+
+
 def pick_cards(cycle: str, around_time: int | None = None, market_context: dict | None = None) -> list[dict]:
     """只用已结束的训练局。相似度不看结果；缺失字段不加分，旧卡可兜底。"""
     context = market_context or {}
@@ -497,10 +517,45 @@ def _indent(s: str) -> str:
     return "\n".join("  " + x for x in s.splitlines())
 
 
+def _card_ref_close(c: dict) -> float | None:
+    """卡片最后一根 K 线的收盘价，用来判断它和当前品种是不是一个价位尺度。"""
+    try:
+        rows = (c.get("bars") or "").split(";")
+        cols = rows[-1].split(",")
+        value = float(cols[3])
+        return value if value > 0 else None
+    except (AttributeError, IndexError, ValueError):
+        return None
+
+
+def _scale_note(chosen: list[dict], context: dict) -> str:
+    """案例价位尺度和当前品种差得远时，给 AI 一句明确提示。
+
+    不做品种过滤：老卡也能用，只是绝对价位不能照搬（黄金 4100 的案例放到白银 42 上，
+    直接套用会算出错一个数量级的挂单价）。
+    """
+    try:
+        price = float(context.get("price") or 0)
+    except (TypeError, ValueError):
+        price = 0.0
+    if price <= 0:
+        return ""
+    refs = [r for r in (_card_ref_close(c) for c in chosen) if r]
+    if not refs:
+        return ""
+    if all(0.8 <= price / r <= 1.25 for r in refs):
+        return ""
+    sample = refs[0]
+    return (f"[说明] 下面案例来自其它品种/时期，价位尺度与当前不同"
+            f"（案例约 {sample:.2f}，当前品种约 {price:.2f}）。\n"
+            f"请只看结构、形态和动作，**不要把案例里的具体价位当作当前品种的入场/止损/止盈**。")
+
+
 def pick_cards_text(cycle: str, around_time: int | None = None, market_context: dict | None = None) -> str:
     chosen = pick_cards(cycle, around_time, market_context)
     if not chosen:
         return ""
+    note = _scale_note(chosen, market_context or {})
     base, high = C.BASE_TF_LABEL, C.HIGH_TF_LABEL
     raw_h = "开,高,低,收,ema20,量"
     lines = []
@@ -549,7 +604,8 @@ def pick_cards_text(cycle: str, around_time: int | None = None, market_context: 
         total = f"{res['R']}R" if res['R'] is not None else '无成交收益'
         parts.append(f"整局结果（不代表每步贡献）: {res['outcome']} {total}")
         lines.append("\n".join(parts))
-    return "\n\n".join(lines)
+    body = "\n\n".join(lines)
+    return f"{note}\n\n{body}" if note else body
 
 
 def make_provider():

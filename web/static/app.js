@@ -488,6 +488,8 @@
     $('summaryText').textContent = '等待第一次决策…';
     $('streamSub').textContent = '等待下一根';
     $('posDot').classList.remove('on');
+    decHtml = null;
+    panelHtml.clear();
     ['decCards', 'tab-position', 'tab-timeline', 'tab-settings', 'hiTf', 'tfChip', 'marketSource',
       'baseTag', 'highTag', 'cdLabel'].forEach(id => $(id).replaceChildren());
     ['symName', 'price', 'cdNum'].forEach(id => $(id).textContent = '—');
@@ -522,6 +524,26 @@
     const done = confirmResolve;
     confirmResolve = null;
     if (done) done($("confirmDialog").returnValue === "ok");
+  });
+
+  /* ---- 长文本（区间理由 / 最新决策理由）：默认收起，点开展开；纵向滚动、自动换行 ---- */
+  const reasonOpen = { zone: false, decision: false };
+  function reasonBlock(text, key) {
+    if (!text) return "";
+    const open = !!reasonOpen[key];
+    return `<div class="reason-wrap">
+      <div class="reason${open ? "" : " clamped"}">${esc(text)}</div>
+      <button type="button" class="reason-toggle" data-reason-toggle="${key}">${open ? "收起" : "展开全部"}</button>
+    </div>`;
+  }
+  document.addEventListener("click", e => {
+    const btn = e.target.closest("[data-reason-toggle]");
+    if (!btn) return;
+    const key = btn.dataset.reasonToggle;
+    reasonOpen[key] = !reasonOpen[key];
+    const box = btn.previousElementSibling;
+    if (box) box.classList.toggle("clamped", !reasonOpen[key]);
+    btn.textContent = reasonOpen[key] ? "收起" : "展开全部";
   });
 
   // 方向标签：有持仓/挂单才显示，空仓不显示
@@ -996,7 +1018,7 @@
         <div><span>支撑</span><b class="c-sup">${fx(p.lower)}</b></div>
         <div><span>阻力带</span><b class="small">${p.upper_band ? fx(p.upper_band[0]) + " – " + fx(p.upper_band[1]) : "—"}</b></div>
         <div><span>支撑带</span><b class="small">${p.lower_band ? fx(p.lower_band[0]) + " – " + fx(p.lower_band[1]) : "—"}</b></div></div>
-        ${p.reason ? `<div class="reason">${esc(p.reason)}</div>` : ""}</div>`;
+        ${reasonBlock(p.reason, "zone")}</div>`;
     }
     const d = s.last_decision;
     if (d) {
@@ -1025,13 +1047,30 @@
         <div><span>TP1</span><b class="c-tp">${fx(d.tp1)}</b></div>
         <div><span>TP2</span><b class="c-tp">${fx(d.tp2)}</b></div>
         <div><span>TP1 盈亏比</span><b>${rr(d)}</b></div></div>`;
-      if (d.reason) h += `<div class="reason">${esc(d.reason)}</div>`;
+      if (d.reason) h += reasonBlock(d.reason, "decision");
       if (stale) h += `<div class="muted small">这笔挂单已不在券商/模拟局的挂单里（撤单、拒单或已成交），`
         + `当前状态以「持仓」页为准。</div>`;
       h += `</div>`;
     }
-    $("decCards").innerHTML = h;
+    paintPanel(decCardsEl, h);
   }
+
+  /* 统一的面板重绘：内容没变就不碰 DOM；真要重绘时把侧栏滚动位置原样还原。
+     每秒一次的状态轮询会反复重绘，不这么做的话用户往上翻一点就会被拽回去。 */
+  const panelHtml = new Map();
+  function paintPanel(el, html) {
+    if (!el) return;
+    const key = el.id || "panel";
+    if (panelHtml.get(key) === html) return;
+    const scroller = el.closest(".tab-body");
+    const keep = scroller ? scroller.scrollTop : 0;
+    el.innerHTML = html;
+    panelHtml.set(key, html);
+    if (scroller && Math.abs(scroller.scrollTop - keep) > 1) scroller.scrollTop = keep;
+  }
+
+  let decHtml = null;               // 上次渲染的决策卡 HTML，用来跳过无效重绘
+  const decCardsEl = $("decCards");
 
   /* ---------------- AI 实时分析（SSE 流式 + 打字机） ---------------- */
   const PHASE_NAME = { planning: "开局判周期", skipping: "重新判周期", waiting: "等待入场",
@@ -1039,7 +1078,8 @@
   const segs = new Map();            // id -> 段
   let streamAtBottom = true, liveSeg = null;
   const pane = $("streamPane");
-  pane.addEventListener("scroll", () => { streamAtBottom = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 40; }, { passive: true });
+  // 最新一段在最上面：贴顶时自动跟随，用户往下翻看历史就停住，不再把他拽回去
+  pane.addEventListener("scroll", () => { streamAtBottom = pane.scrollTop < 24; }, { passive: true });
 
   // 从流到一半的 JSON 里取字段（不等它完整）
   function partialStr(raw, key) {
@@ -1093,11 +1133,21 @@
     el.className = "seg";
     el.innerHTML = `<div class="seg-sep">${d.t ? hm(d.t) : ""} · <b>${PHASE_NAME[d.phase] || d.phase || "分析"}</b></div>
       <div class="think" style="display:none"><span class="think-tag">THINKING · 思考</span><div class="think-txt"></div></div>
-      <div class="ana-chips"></div><div class="ana"></div>`;
-    pane.appendChild(el);
+      <div class="ana-chips"></div><div class="ana"></div>
+      <button type="button" class="reason-toggle seg-toggle" hidden>展开全部</button>`;
+    pane.prepend(el);        // 最新的排在最上面
     const g = { id: d.id, el, think: el.querySelector(".think"), thinkTxt: el.querySelector(".think-txt"),
                 chips: el.querySelector(".ana-chips"), ana: el.querySelector(".ana"), phase: d.phase,
+                toggle: el.querySelector(".seg-toggle"), userOpen: false, finished: null,
                 rRaw: "", cRaw: "", rShown: 0, aShown: 0, chipSig: "", done: false };
+    g.thinkTxt.addEventListener("scroll", () => {
+      g.thinkAtBottom = g.thinkTxt.scrollHeight - g.thinkTxt.scrollTop - g.thinkTxt.clientHeight < 24;
+    }, { passive: true });
+    g.toggle.onclick = () => {
+      g.userOpen = !g.userOpen;
+      el.classList.toggle("open", g.userOpen);
+      g.toggle.textContent = g.userOpen ? "收起" : "展开全部";
+    };
     segs.set(d.id, g);
     while (segs.size > 8) { const [k, v] = segs.entries().next().value; v.el.remove(); segs.delete(k); }
     feedSeg(g, d.reasoning || "", d.content || "");
@@ -1118,7 +1168,7 @@
         g.think.style.display = "";
         g.thinkTxt.textContent = g.rRaw.slice(Math.max(0, g.rShown - 900), g.rShown);
         g.thinkTxt.classList.toggle("long", g.thinkTxt.scrollHeight > g.thinkTxt.clientHeight + 2);
-        g.thinkTxt.scrollTop = g.thinkTxt.scrollHeight;
+        if (g.thinkAtBottom !== false) g.thinkTxt.scrollTop = g.thinkTxt.scrollHeight;
       }
       const reason = partialStr(g.cRaw, "reason") ?? "";
       if (g.aShown < reason.length) g.aShown = Math.min(reason.length, g.aShown + Math.max(1, Math.ceil((reason.length - g.aShown) / 14)));
@@ -1129,8 +1179,16 @@
       if (g.ana.__h !== html) { g.ana.innerHTML = html; g.ana.__h = html; }
       const sig = g.cRaw.length;
       if (sig !== g.chipSig) { g.chipSig = sig; const ch = chipsHtml(g.cRaw, g.phase); if (g.chips.__h !== ch) { g.chips.innerHTML = ch; g.chips.__h = ch; } }
+      // 这一段打完了才收起，流式过程中保持全展开
+      const finished = g.done && g.aShown >= reason.length;
+      if (finished !== g.finished) {
+        g.finished = finished;
+        g.el.classList.toggle("done", finished);
+        g.toggle.hidden = !finished;
+        if (!finished) { g.userOpen = false; g.el.classList.remove("open"); g.toggle.textContent = "展开全部"; }
+      }
     }
-    if (streamAtBottom) pane.scrollTop = pane.scrollHeight;
+    if (streamAtBottom) pane.scrollTop = 0;
     requestAnimationFrame(typeLoop);
   }
   requestAnimationFrame(typeLoop);
@@ -1222,7 +1280,7 @@
     } else {
       h = `<div class="card"><div class="empty">空仓 · 没有挂单</div></div>`;
     }
-    $("tab-position").innerHTML = h;
+    paintPanel($("tab-position"), h);
   }
 
   function tlItem(st) {
@@ -1260,8 +1318,9 @@
       h += [...ep.steps].reverse().filter(x => !(x.kind === "decision" && x.action === "hold")).map(tlItem).join("");
     }
     const box = $("tab-timeline");
-    box.innerHTML = h;
-    box.querySelectorAll(".tl-item").forEach(el => el.addEventListener("click", () => el.classList.toggle("open")));
+    const changed = panelHtml.get("tab-timeline") !== h;
+    paintPanel(box, h);
+    if (changed) box.querySelectorAll(".tl-item").forEach(el => el.addEventListener("click", () => el.classList.toggle("open")));
   }
 
   function renderSummary(s) {

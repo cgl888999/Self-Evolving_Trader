@@ -783,6 +783,11 @@ class EpisodeRunner:
         两个价都要有效(>0)、上>下、且宽度 >= MIN_TP1_ATR*ATR 才更新；
         否则保持上一根（和开局 plan 的区间宽度下限一致，避免突然变得太窄）。
         不碰 st.pending/st.position。"""
+        # 周期判断和理由每根都可能变：跟着最新一次分析走，页面上的趋势标签才是"实时"的
+        if getattr(dec, "cycle", ""):
+            self.plan.cycle = dec.cycle
+        if getattr(dec, "reason", ""):
+            self.plan.reason = dec.reason
         up, lo = dec.upper, dec.lower
         if up and lo:
             if up < lo:

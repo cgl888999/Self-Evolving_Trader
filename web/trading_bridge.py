@@ -252,6 +252,14 @@ class TradingBridge:
 
     def _place(self, order):
         e = self.engine
+        # 价格尺度体检：挂单价离现价离谱（>25%）说明 AI 算错了数量级，
+        # 直接不下，并撤掉模拟挂单，避免它按错价"成交"。
+        price = float(getattr(e, "price", 0) or 0)
+        entry = float(order.entry or 0)
+        if price > 0 and entry > 0 and abs(entry - price) / price > 0.25:
+            self._say(f"挂单价 {entry:g} 与现价 {price:g} 相差过大，判定为异常，已跳过并撤销该挂单")
+            self._drop_sim_pending({"retcode": 10015, "error": "价格偏离现价过大"})
+            return
         if order.side != ("buy" if float(order.sl) < float(order.entry) else "sell"):
             # 引擎的死规则：买单 sl<entry、卖单 sl>entry。对不上说明数据有问题，宁可不发。
             self._say("止损方向与订单方向不一致，拒绝下单")

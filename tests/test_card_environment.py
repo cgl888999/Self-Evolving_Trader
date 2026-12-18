@@ -91,3 +91,20 @@ def test_raw_episode_stats_deduplicate_and_use_filled_entry():
     assert all(row['count'] == 2 and row['win_rate'] == .5 and row['mean_R'] == .45 for row in stats)
     assert ('profile.location', 'above_vah') in {(r['dimension'], r['value']) for r in stats}
     assert ('options.rr25', 'negative') in {(r['dimension'], r['value']) for r in stats}
+
+
+def test_cards_warn_when_price_scale_differs(monkeypatch):
+    """卡不做品种过滤（其它品种也要有经验用），但价位尺度差得远时必须给 AI 明确提醒。"""
+    gold_card = {'cycle': CYCLE, 'meta': {'real_time_start': 0, 'end_time': 0},
+                 'result': {'outcome': '止盈', 'R': 1.0, 'credit_R': 1.0},
+                 'decision': {'action': 'place_stop', 'side': 'sell', 'entry': 4040.0,
+                              'sl': 4060.0, 'tp1': 4000.0, 'tp2': 3980.0},
+                 'reason': '跌破后反弹到前高做空',
+                 'bars': '4055.56,4057.76,4052.85,4054.19,4068.10,8757'}
+    monkeypatch.setattr(K, 'load_cards', lambda _: [gold_card])
+    monkeypatch.setattr(K.D, 'is_train', lambda *_: True)
+
+    silver = K.pick_cards_text(CYCLE, None, {'symbol': 'XAGUSD', 'price': 42.5})
+    assert '价位尺度与当前不同' in silver and '42.50' in silver
+    gold = K.pick_cards_text(CYCLE, None, {'symbol': 'XAUUSD', 'price': 4100.0})
+    assert '价位尺度与当前不同' not in gold
