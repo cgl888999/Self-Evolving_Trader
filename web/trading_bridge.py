@@ -24,6 +24,11 @@ RECONCILE_SEC = 2.0      # 与券商对账的最小间隔
 _NOTE_KEEP = 60.0
 _FLUSH_TIMEOUT = 8.0     # 收尾时等待上一次 sync 结束的时间
 _MAX_OPEN_FAIL = 3       # 市价补单连续失败多少次后放弃本局
+_MAX_MISSING = 3         # 连续几次确认"券商侧没有这笔持仓"后才判定为幽灵仓
+# 这些返回码重试也不会有不同结果：撤掉模拟挂单，避免它按旧价"成交"出幽灵仓
+_FATAL_RETCODES = {10013, 10014, 10015, 10016, 10017, 10018, 10019, 10027, 10030}
+# 本地校验失败（没发到券商）时的关键词：同样是确定性失败
+_FATAL_HINTS = ("止损", "入场价", "手数", "无效", "必须", "品种", "invalid")
 
 
 def _passive(engine) -> bool:
@@ -57,6 +62,9 @@ class TradingBridge:
         self._skip_open = None    # 已因"重启后券商无持仓"跳过补单的局号
         self._dropped = None      # 被券商丢弃的挂单签名：同一意图不再重挂
         self._open_fail = 0       # 市价补单连续失败次数
+        self._missing_pos = 0     # 连续几次"模拟有仓但券商没有"
+        self._place_fail = 0      # 同一笔挂单连续被拒次数
+        self._place_sig = None
 
     # ---------------- 对外 ----------------
     def enabled(self) -> bool:
@@ -268,7 +276,15 @@ class TradingBridge:
         )
         if not r.get("ok"):
             self._say(f"挂单被拒：{r.get('error') or r.get('retcode')}")
+            sig = self._signature(order)
+            self._place_fail = self._place_fail + 1 if sig == self._place_sig else 1
+            self._place_sig = sig
+            # 确定性拒单立刻撤；其它原因（requote/超时/断线）重试 3 次仍不行也撤，
+            # 否则模拟局会一直按这笔"券商没有的挂单"撮合。
+            if self._is_fatal_reject(r) or self._place_fail >= _MAX_OPEN_FAIL:
+                self._drop_sim_pending(r)
             return
+        self._place_fail, self._place_sig = 0, None
         with self._lock:
             self._order = {"ticket": r["ticket"], "kind": order.kind, "side": order.side,
                            "entry": entry, "sl": sl, "tp": tp,
@@ -301,6 +317,7 @@ class TradingBridge:
             return
         with self._lock:
             self._pos.update(sim=True, hold=False)
+        self._missing_pos = 0
         if (self._float_diff(cur.get("sl"), self._px(want.sl))
                 or self._float_diff(cur.get("tp"), self._px(want.tp2))):
             r = mt5_trade.modify_order(cur["ticket"], sl=self._px(want.sl), tp=self._px(want.tp2))
@@ -331,9 +348,13 @@ class TradingBridge:
         # 这时绝不能按当前价补一手把仓位"追"回来，那等于用几个小时后的价格重新入场。
         ep = getattr(runner, "ep", None)
         if ep is not None and getattr(e, "_restored_id", None) == ep.episode_id:
+            self._missing_pos += 1
+            if self._missing_pos >= _MAX_MISSING:
+                self._void_sim_position("券商侧不存在该持仓（重启后核对）")
+                return
             if self._skip_open != ep.episode_id:      # 说明只写一次，但每轮都不能补单
                 self._skip_open = ep.episode_id
-                self._say("重启后券商侧没有这笔持仓，已跳过补单（请人工确认后决定是否重新入场）")
+                self._say("重启后券商侧没有这笔持仓，已跳过补单（再确认两次后会作废该模拟仓）")
             return
         # 挂单还在券商侧排着队：等它自己成交，绝不能另开市价单，否则会双倍仓位
         with self._lock:
@@ -355,7 +376,7 @@ class TradingBridge:
             self._open_fail += 1
             self._say(f"市价补单被拒（第 {self._open_fail} 次）：{r.get('error') or r.get('retcode')}")
             if self._open_fail >= _MAX_OPEN_FAIL:
-                self._say("市价补单连续失败，本局不再尝试；模拟局与券商已不一致，请人工核对")
+                self._void_sim_position("券商侧未能建立该持仓（市价补单连续被拒）")
             return
         self._open_fail = 0
         with self._lock:
@@ -506,6 +527,52 @@ class TradingBridge:
             if self._pos is not None:
                 self._pos.update(orphan=False, sim=True)
         return True
+
+    @staticmethod
+    def _is_fatal_reject(result) -> bool:
+        retcode = result.get("retcode")
+        try:
+            if retcode is not None and int(retcode) in _FATAL_RETCODES:
+                return True
+        except (TypeError, ValueError):
+            pass
+        if retcode is None:
+            text = str(result.get("error") or "")
+            return any(hint in text for hint in _FATAL_HINTS)
+        return False
+
+    def _drop_sim_pending(self, result):
+        """券商明确拒单时，把模拟局这笔挂单也撤掉。
+
+        不撤的话，模拟局下一根看到价格穿过触发价就会判成交，开出一笔券商根本没有的仓位。
+        """
+        runner = self.engine.runner
+        drop = getattr(runner, "drop_pending", None)
+        if drop is None:
+            return
+        try:
+            if drop(f"券商拒单（{result.get('error') or retcode}），已撤销该挂单"):
+                self._say("券商拒单：已同步撤销模拟挂单，避免出现券商没有的假仓位")
+                self.engine._save_active()
+        except Exception:
+            log.exception("撤销模拟挂单失败")
+
+    def _void_sim_position(self, reason):
+        """模拟有仓、券商确实没有：判定为幽灵仓，作废这一局。"""
+        e = self.engine
+        runner = e.runner
+        if runner is None or getattr(runner.state, "position", None) is None:
+            return
+        with e.lock:
+            runner.state.position = None
+            runner.state.pending = None
+            if getattr(runner, "ep", None) is not None:
+                runner.ep.outcome = reason
+                runner.ep.result_R = runner.ep.net_R = None
+            runner.done = True
+            e._save_active()
+        self._missing_pos = 0
+        self._say(f"券商侧确认没有这笔持仓，模拟仓已作废：{reason}")
 
     # ---------------- 对账 ----------------
     def _maybe_reconcile(self):

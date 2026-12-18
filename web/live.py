@@ -24,6 +24,7 @@ import pandas as pd
 from sim import config as C, data as D, cards as CARDS, labels as LAB
 from sim import llm as LLM
 from web import orderflow as OF
+from sim import engine as ENG
 from sim.engine import EpisodeRunner
 from sim.ai_decider import AIDecider
 from sim.chart_data import _chart_data
@@ -330,6 +331,7 @@ class LiveEngine:
         self._order_window = None
         self._intrabar_fill = None
         self._passive_now = False                # 正在补抓历史 K 线：禁止据此发真实订单
+        self._epoch_shift = 0.0                  # 行情时钟与本机时钟的差（MT5=服务器时间）
         self._last_action_time = None
         self._checkpoint_path = LIVE_EP_DIR / '.active.json.gz' if settings_path == SETTINGS_FILE else (
             settings_path.with_suffix('.active.json.gz') if settings_path else None)
@@ -395,6 +397,17 @@ class LiveEngine:
         # 只影响当前线程：多市场并行时各线程各用各的周期与 H1 钩子
         self.high_interval = C.set_timeframe(self.interval)
         D.set_h1_provider(self._h1_provider)
+        # 记录进步骤里的"现在几点"必须和 K 线同一个时基：MT5 的 bar 时间是服务器时间，
+        # 直接用本机 epoch 会让时间线里"成交 @09:04"和"挂单 @11:00"对不上。
+        try:
+            self._epoch_shift = float(MT5.clock_skew()) if self.source == "mt5" else 0.0
+        except Exception:
+            self._epoch_shift = 0.0
+        ENG.set_epoch_shift(self._epoch_shift)
+
+    def _now(self) -> int:
+        """页面上要显示的"现在几点"：和 K 线同一时基（MT5 用服务器时间）。"""
+        return int(time.time() + getattr(self, "_epoch_shift", 0.0))
 
     def start(self):
         with self.lock:
@@ -508,7 +521,7 @@ class LiveEngine:
         with self.stream_cond:
             self.stream_seq += 1
             self.stream_cur = {"id": self.stream_seq, "reasoning": "", "content": "",
-                               "t": int(time.time()), "phase": phase, "done": False}
+                               "t": self._now(), "phase": phase, "done": False}
             self.ai_busy = True
             self.ai_task = {"plan": "开局判周期", "manual": "手动模拟决策"}.get(phase, "逐根决策")
             self.stream_cond.notify_all()
@@ -541,7 +554,7 @@ class LiveEngine:
         """已持 stream_cond 时开段。"""
         self.stream_seq += 1
         self.stream_cur = {"id": self.stream_seq, "reasoning": "", "content": "",
-                           "t": int(time.time()), "phase": phase, "done": False}
+                           "t": self._now(), "phase": phase, "done": False}
         self.ai_busy = True
         self.ai_task = {"plan": "开局判周期", "manual": "手动模拟决策"}.get(phase, "逐根决策")
         self.stream_cond.notify_all()

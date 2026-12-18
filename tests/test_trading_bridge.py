@@ -506,3 +506,28 @@ def test_orphan_position_is_not_closed_by_sim_absence(env):
     assert not any(c[0] == "close_position" for c in env.fake.calls)
     assert env.bridge.snapshot()["position"]["orphan"] is True
     assert env.fake.positions, "遗留持仓必须还在券商侧"
+
+
+def test_rejected_pending_drops_sim_order(env):
+    """券商/本地校验拒单后，模拟局必须撤掉这笔挂单，否则会撮合出券商没有的幽灵仓。"""
+    env.fake.fail.add("place_pending")
+    env.engine.runner.state.pending = _order()
+    env.engine.runner.drop_pending = lambda reason="": (
+        setattr(env.engine.runner.state, "pending", None), True)[1]
+    env.fake.calls.clear()
+    for _ in range(3):
+        env.bridge.sync()
+    assert env.engine.runner.state.pending is None, "连续被拒后模拟挂单必须撤掉"
+    assert "券商拒单" in env.bridge.state_note()["text"] or "拒单" in env.bridge.state_note()["text"]
+
+
+def test_epoch_shift_feeds_timestamps(monkeypatch):
+    """实盘时间戳必须和 K 线同一时基（MT5 的 bar 时间是服务器时间）。"""
+    from sim import engine as E
+    from web import live as L
+    e = L.LiveEngine.__new__(L.LiveEngine)
+    e.interval, e.source = "15m", "mt5"
+    monkeypatch.setattr(L.MT5, "clock_skew", lambda: 7200.0)
+    L.LiveEngine._activate_context(e)
+    assert E.epoch_shift() == 7200.0
+    E.set_epoch_shift(0.0)

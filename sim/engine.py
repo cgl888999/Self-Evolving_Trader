@@ -5,6 +5,7 @@ AI 决策通过 Decider 接口注入，引擎不关心 AI 怎么来的。
 from __future__ import annotations
 import random
 import math
+import threading
 from copy import deepcopy
 from dataclasses import dataclass, field, asdict
 from typing import Protocol
@@ -16,6 +17,28 @@ from . import data as D
 
 
 # ---------- 决策协议 ----------
+
+_clock = threading.local()
+
+
+def set_epoch_shift(seconds: float) -> None:
+    """设置"行情时钟"与真实 epoch 的差（秒），按线程生效。
+
+    实盘 MT5 的 K 线时间戳是券商服务器时间（当 UTC 编码），而 `time.time()` 是本机时钟；
+    两者直接混用会让时间线里"成交@09:04"和"挂单@11:00"对不上。凡是记进步骤的
+    "现在几点"，都统一走 now_epoch()。
+    """
+    _clock.shift = float(seconds or 0.0)
+
+
+def epoch_shift() -> float:
+    return float(getattr(_clock, "shift", 0.0))
+
+
+def now_epoch() -> int:
+    import time as _time
+    return int(_time.time() + epoch_shift())
+
 
 @dataclass
 class ZonePlan:
@@ -513,7 +536,7 @@ class EpisodeRunner:
                  "half_closed": st.position.half_closed}
         if intrabar:
             extra["intrabar"] = True
-            extra["settled_at"] = int(_time.time())
+            extra["settled_at"] = now_epoch()
         self.ep.steps.append(_snap(j, bar, st, BarDecision("auto_exit"), extra=extra))
         self._finish(outcome, exit_px=exit_px)
 
@@ -530,7 +553,7 @@ class EpisodeRunner:
         st.risk = abs(o.entry - o.sl)
         st.position = Position(o.side, o.entry, o.sl, o.tp1, o.tp2, initial_risk=st.risk)
         st.pending = None
-        now_ts = int(_time.time())
+        now_ts = now_epoch()
         fill = _snap(j, bar, st, BarDecision("filled"),
                      extra={"filled_at": o.entry, "intrabar": True, "settled_at": now_ts})
         self.ep.steps.append(fill)
@@ -557,7 +580,7 @@ class EpisodeRunner:
         bar_time = int(bar["time"])
         done, exit_px, outcome = _exit_hit(
             st.position, bar, bar_time, use_ticks=False,
-            exit_order=exit_order, settled_at=int(_time.time()),
+            exit_order=exit_order, settled_at=now_epoch(),
         )
         if done:
             st.pending = None
@@ -574,6 +597,21 @@ class EpisodeRunner:
                     break
             return True
         return False
+
+    def drop_pending(self, reason: str = "") -> bool:
+        """券商明确拒单时把模拟挂单撤掉。
+
+        否则模拟局会继续按"这根 K 线穿了触发价"判定成交，开出一笔券商根本没有的仓位
+        （幽灵持仓）：页面上有浮盈浮亏，账户里什么都没有。
+        """
+        st = self.state
+        if st.pending is None:
+            return False
+        st.pending = None
+        if self.ep is not None:
+            self.ep.steps.append({"event": "reject", "t": now_epoch(),
+                                  "reason": reason or "券商拒单，已撤销该挂单"})
+        return True
 
     def _do_rezone(self, df, j, bar_time):
         self.plan, self.upper_band, self.lower_band, self.atr = _rezone(df, self.decider, j, self.atr)
@@ -802,7 +840,7 @@ def _rezone(df, decider, j, prev_atr):
     return new_plan, upper_band, lower_band, new_atr
 
 
-def _apply_decision(dec: BarDecision, state: EpisodeState):
+def _apply_decision(dec: BarDecision, state: EpisodeState, ref_price: float | None = None):
     from . import rules
     a = dec.action
     if a in ("place_stop", "place_limit") and state.position is None:
