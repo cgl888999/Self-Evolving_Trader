@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Orbitron:wght@500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=26" />
+  <link rel="stylesheet" href="/static/style.css?v=27" />
   <script src="/static/vendor/lightweight-charts.js"></script>
 </head>
 <body>
@@ -237,6 +237,15 @@
       </div>
     </form>
   </dialog>
+  <dialog class="assist-dialog confirm-dialog" id="confirmDialog" aria-labelledby="confirmTitle">
+    <h2 id="confirmTitle">确认操作</h2>
+    <p class="confirm-msg" id="confirmBody"></p>
+    <p class="assist-dialog-note" id="confirmWarn"></p>
+    <div class="assist-dialog-actions">
+      <button type="button" class="icon-btn" id="confirmCancel" autofocus>取消</button>
+      <button type="button" class="icon-btn confirm-ok" id="confirmOk">确定</button>
+    </div>
+  </dialog>
   <dialog class="assist-dialog" id="binanceAssistDialog" aria-labelledby="binanceAssistTitle" aria-describedby="binanceAssistDesc">
     <h2 id="binanceAssistTitle">这项 AI 辅助功能仅支持币安</h2>
     <p id="binanceAssistDesc">订单流、期权、挂单热力图和成交量分布目前只能从币安获取。要用这些数据辅助 AI 分析，请先切换到币安数据源，再打开所需的开关。</p>
@@ -276,6 +285,6 @@
   <div class="toast" id="toast"></div>
 
   <script src="/static/bg.js?v=1"></script>
-  <script src="/static/app.js?v=66"></script>
+  <script src="/static/app.js?v=67"></script>
 </body>
 </html>

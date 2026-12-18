@@ -495,8 +495,34 @@
     $('price').classList.remove('up', 'down'); $('toast').classList.remove('show');
     setAi({main: '切换中', sub: '正在刷新行情'});
     notifiedFeedFailure = '';
-    [feedDialog, $('binanceAssistDialog'), $('leaveBinanceDialog'), marketDialog].forEach(d => { if (d.open) d.close(); });
+    [feedDialog, $('binanceAssistDialog'), $('leaveBinanceDialog'), marketDialog, $('confirmDialog')].forEach(d => { if (d && d.open) d.close(); });
   }
+
+  /* ---- 应用内确认框（取代浏览器原生 confirm）---- */
+  let confirmResolve = null;
+  function askConfirm({ title, body, warn = "", okText = "确定", danger = false }) {
+    const dlg = $("confirmDialog");
+    if (!dlg) return Promise.resolve(window.confirm(body));   // 兜底：元素缺失时退回原生
+    $("confirmTitle").textContent = title;
+    $("confirmBody").innerHTML = body;
+    $("confirmWarn").textContent = warn || "";
+    const ok = $("confirmOk");
+    ok.textContent = okText;
+    ok.classList.toggle("confirm-ok", !!danger);
+    if (confirmResolve) { const prev = confirmResolve; confirmResolve = null; prev(false); }
+    return new Promise(resolve => {
+      confirmResolve = resolve;
+      dlg.returnValue = "";
+      dlg.showModal();
+    });
+  }
+  $("confirmCancel").onclick = () => $("confirmDialog").close("cancel");
+  $("confirmOk").onclick = () => $("confirmDialog").close("ok");
+  $("confirmDialog").addEventListener("close", () => {
+    const done = confirmResolve;
+    confirmResolve = null;
+    if (done) done($("confirmDialog").returnValue === "ok");
+  });
 
   function renderMarkets(data) {
     marketData = data;
@@ -572,9 +598,18 @@
     if (!m || mutating) return;
     const path = '/' + encodeURIComponent(m.id);
     if (e.target.closest('.watch-remove')) {
-      if (marketData.markets.length <= 1) return;
-      const risk = m.position ? '当前有模拟持仓。' : m.pending ? '当前有模拟挂单。' : '';
-      if (confirm(`确定移除 ${sourceNames[m.source] || m.source} · ${m.symbol} · ${m.interval}？\n${risk}移除后将停止监控该市场。`)) changeMarkets(path, 'DELETE');
+      if (marketData.markets.length <= 1) { toast('至少要保留一个监控市场'); return; }
+      const hold = m.position ? '该市场当前有持仓，移除会先把仓位处理掉（实盘开启时是真实平仓）。'
+        : m.pending ? '该市场当前有挂单，移除前会先撤单。'
+        : '移除后这个市场会停止行情与分析，已有的经验卡不会被删除。';
+      askConfirm({
+        title: '移除监控市场',
+        body: `${esc(m.symbol)} · ${esc(m.interval)}`
+          + `<br><span class="cm-k">数据源 </span><span class="cm-v">${esc(sourceNames[m.source] || m.source)}</span>`,
+        warn: hold,
+        okText: '确定移除',
+        danger: true,
+      }).then(ok => { if (ok) changeMarkets(path, 'DELETE'); });
     } else if (m.id !== activeId && e.target.closest('.watch-pick')) changeMarkets(path + '/select', 'POST');
   };
   $('marketList').addEventListener('wheel', e => {

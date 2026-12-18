@@ -579,3 +579,13 @@ details.blk pre { margin: 0; padding: 10px; max-height: 420px; overflow: auto; w
 /* 顶栏：立即分析 */
 .analyze-btn { padding: 6px 12px; font: 600 12px var(--mono); letter-spacing: .06em; white-space: nowrap; }
 .analyze-btn:disabled { opacity: .45; cursor: not-allowed; }
+
+/* 应用内确认框（替掉浏览器原生 confirm） */
+.confirm-dialog { width: min(420px, calc(100vw - 32px)); }
+.confirm-msg { font: 600 15px/1.5 var(--mono); color: var(--text); }
+.confirm-msg .cm-k { color: var(--muted); font-weight: 500; }
+.confirm-msg .cm-v { color: var(--accent); }
+.confirm-dialog .assist-dialog-note:empty { display: none; }
+.icon-btn.confirm-ok { border-color: rgba(255,92,122,.55); color: #ff9db0;
+  background: rgba(255,92,122,.10); }
+.icon-btn.confirm-ok:hover { background: rgba(255,92,122,.18); color: #ffd0d9; }
