@@ -56,3 +56,5 @@ sim/backtest_exit.py
 /sim/runner.py
 /sim/targeted.py
 /sim/rebuild_cards.py
+.claude/plans/myagents/
+.claude/

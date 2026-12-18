@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import threading
+import time
 import pandas as pd
 
 _terminal_lock = threading.Lock()
@@ -10,9 +11,13 @@ _terminal_lock = threading.Lock()
 PRESETS = ["XAUUSD", "EURUSD", "GBPUSD", "USDJPY", "XAGUSD"]
 _TIMEFRAMES = {"1m": "M1", "5m": "M5", "15m": "M15", "30m": "M30",
                "1h": "H1", "2h": "H2", "4h": "H4", "1d": "D1"}
+_TF_SEC = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800,
+           "1h": 3600, "2h": 7200, "4h": 14400, "1d": 86400}
+_MAX_OFFSET = 14 * 3600   # 超过这个范围的"时差"只可能是数据过期，不做平移
 _COLUMNS = ["time", "open", "high", "low", "close", "tick_volume"]
 _mt5 = None
 _names = ()  # 仅行情线程读取终端；页面轮询使用最近一次成功读取的目录。
+_skew = [0.0]  # K 线时间戳（服务器时间当 epoch）与本机时钟的差，行情线程每轮刷新。
 
 
 def _candidates(symbol, names):
@@ -91,6 +96,23 @@ def klines(symbol: str, interval: str, limit: int) -> tuple[pd.DataFrame, dict]:
         return _klines(symbol, interval, limit)
 
 
+def _server_offset(forming_time, tf_sec):
+    """经纪商服务器时间与真实 epoch 的时差（通常整小时）。
+
+    MT5 把服务器时间直接当成 Unix 时间戳返回，本机时钟是另一个时区；
+    所以策对倒计时、以及"这根 K 线还有多久收盘"要用服务器时钟来算。
+    用未收盘那根 K 线的开线时间反推：
+    (本机时间 - 开线时间) = 这根已走过的时长 - 时差，向下取整到周期即得 -时差。
+    """
+    offset = -int((time.time() - forming_time) // tf_sec) * tf_sec
+    return offset if abs(offset) <= _MAX_OFFSET else 0
+
+
+def clock_skew() -> float:
+    """服务器时间 - 本机时间（秒）。行情线程每轮刷新，其它线程直接读。"""
+    return _skew[0]
+
+
 def _klines(symbol, interval, limit):
     mt5 = _terminal()
     # 实时引擎已在开局时确定完整代码。后续读取失败不可偷偷换合约。
@@ -100,6 +122,7 @@ def _klines(symbol, interval, limit):
     rates = mt5.copy_rates_from_pos(symbol, timeframe, 0, limit + 1)
     if rates is None or len(rates) < 2:
         raise RuntimeError(f"MT5 暂无足够行情：{symbol} {interval}（{mt5.last_error()}）")
+    _skew[0] = float(_server_offset(int(rates[-1]["time"]), _TF_SEC[interval]))
     rows = [{"time": int(r["time"]), **{k: float(r[k]) for k in _COLUMNS[1:]}} for r in rates]
     # MT5 按旧到新返回，位置 0 的最新一根只用于显示，不交给 AI。
     return pd.DataFrame(rows[:-1], columns=_COLUMNS), rows[-1]

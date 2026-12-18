@@ -1407,7 +1407,10 @@ class LiveEngine:
                     last_dec = next((s for s in reversed(h["steps"]) if s["kind"] == "decision"), None)
                     if last_dec:
                         break
-            now = time.time()
+            # K 线时间戳是行情源自己的时钟（MT5 是服务器时间，币安是真实 UTC），
+            # 倒计时必须换算到同一个时钟上算，否则会整体差出时区。
+            skew = getattr(self._feed, "clock_skew", None)
+            now = time.time() + (skew() if skew else 0.0)
             countdown = int(self.forming["time"] + self.tf_sec - now) if self.forming else None
             pos_v, pend_v, tent = self._view_pos_pend(st)
             ub, lb = (r.upper_band, r.lower_band) if r else (None, None)
@@ -1431,6 +1434,8 @@ class LiveEngine:
                 "min_tp1_atr": C.MIN_TP1_ATR,
                 "countdown": max(0, countdown) if countdown is not None else None,
                 "tf_sec": self.tf_sec,
+                # MT5 的 K 线时间戳就是服务器时间（当 UTC 编码），页面按 UTC 渲染才和 MT5 终端一致。
+                "time_utc": self.source == "mt5",
                 "error": '模拟局存档未成功，暂停推进并重试，请检查磁盘。' if self._save_failed else self.error,
                 "connectivity_failed": self.connectivity_failed,
                 "ai": {"paused": self.paused, "busy": self.ai_busy, "task": self.ai_task,

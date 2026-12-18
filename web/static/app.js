@@ -18,8 +18,19 @@
   const EVT = { init_zone: "给出区间", rezone: "换区间", skip: "跳过" };
 
   const pad = n => String(n).padStart(2, "0");
-  const hm = t => { const d = new Date(t * 1000); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
-  const mdhm = t => { const d = new Date(t * 1000); return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm(t)}`; };
+  // MT5 的 K 线时间戳是券商服务器时间（当 UTC 编码），按 UTC 渲染才和 MT5 终端一致；
+  // 币安的时间戳是真实 UTC，按本地时区渲染才是用户墙上的时间。
+  let TIME_UTC = false;
+  const hm = t => {
+    const d = new Date(t * 1000);
+    return TIME_UTC ? `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`
+                    : `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+  const mdhm = t => {
+    const d = new Date(t * 1000);
+    return TIME_UTC ? `${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${hm(t)}`
+                    : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm(t)}`;
+  };
   const fx = (v, d = 2) => (v === null || v === undefined || v === 0 || isNaN(v)) ? "—" : Number(v).toFixed(d);
   const esc = s => String(s ?? "").replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
 
@@ -675,6 +686,7 @@
       applyHeatToggle(isBinanceSource(s.source));
     }
     S = s;
+    TIME_UTC = !!s.time_utc;
     if (first) {
       if (id) loadMarkets();
       connectStream();
