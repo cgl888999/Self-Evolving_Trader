@@ -617,3 +617,7 @@ details.blk pre { margin: 0; padding: 10px; max-height: 420px; overflow: auto; w
   mask-image: linear-gradient(180deg, #000 55%, rgba(0,0,0,.15)); }
 .seg.done.open .think-txt { max-height: 180px; overflow-y: auto;
   -webkit-mask-image: none; mask-image: none; }
+
+/* 监控卡片：当前趋势状态（含"震荡区间"，同样要显示） */
+.cyc-mini { font: 600 10px var(--mono); letter-spacing: .02em; white-space: nowrap;
+  margin-left: 6px; flex: none; }

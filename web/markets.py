@@ -229,6 +229,8 @@ class MarketManager:
                                         # 方向：有仓位看仓位，没仓位看挂单；都没有就是 None（页面不显示方向）
                                         position_side=(state.get('position') or {}).get('side'),
                                         pending_side=(state.get('pending') or {}).get('side'),
+                                        # 当前趋势状态（五类周期之一，含"震荡区间"）
+                                        cycle=(state.get('plan') or {}).get('cycle'),
                                         last_action=(state.get('last_decision') or {}).get('action', '')))
             return dict(active=self.active, markets=markets, max_markets=MAX_MARKETS, **status)
 

@@ -546,6 +546,13 @@
     btn.textContent = reasonOpen[key] ? "收起" : "展开全部";
   });
 
+  // 趋势状态（五类周期）：震荡区间也算一种状态，一样要显示
+  function cycleMini(m) {
+    if (!m.cycle) return "";
+    const color = CYCLE_COLOR[m.cycle] || "#5eead4";
+    return `<em class="cyc-mini" style="color:${color}" title="当前趋势状态：${esc(m.cycle)}">${esc(m.cycle)}</em>`;
+  }
+
   // 方向标签：有持仓/挂单才显示，空仓不显示
   function dirChip(m) {
     const side = m.position ? m.position_side : (m.pending ? m.pending_side : null);
@@ -578,7 +585,7 @@
       pick.title = `${name} · ${m.error || phase}${m.last_action ? ' · 最近：' + (ACT[m.last_action] || m.last_action) : ''}`;
       pick.innerHTML = `<span><b>${esc(m.symbol)}</b>${esc(m.interval)}</span>
         <span><strong>${esc(price)}</strong>${dirChip(m)}<small class="${m.position ? 'watch-pos' : m.pending ? 'watch-order' : 'watch-flat'}">${m.position ? '持仓' : m.pending ? '挂单' : '空仓'}</small></span>
-        <span><i class="${m.error ? 'watch-fail' : ''}">${esc(phase)}</i><small>${esc(sourceNames[m.source] || m.source)}</small></span>`;
+        <span><i class="${m.error ? 'watch-fail' : ''}">${esc(phase)}</i>${cycleMini(m)}<small>${esc(sourceNames[m.source] || m.source)}</small></span>`;
       remove.disabled = data.markets.length <= 1;
       remove.title = remove.disabled ? '至少保留一个市场' : `移除 ${name}`;
       remove.setAttribute('aria-label', remove.title);
