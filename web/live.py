@@ -1424,10 +1424,7 @@ class LiveEngine:
                 _bridge_reset(self, cancel=True)   # 换市场：撤掉旧市场的挂单，别留在券商那边
                 old_heat = self.heat
                 self.source, self.symbol, self.interval = req["source"], req["symbol"], req["interval"]
-                if has_context:
-                    self._activate_context()
-                else:
-                    self.high_interval = C.TF_PAIR[self.interval]
+                self._activate_context()
                 self.tf_sec = C.TF_SECONDS[self.interval]
                 self.m15 = self.h1 = self.forming = self.forming_h1 = self.price = None
                 self.ai = None
@@ -1594,8 +1591,6 @@ class LiveEngine:
                         break
             # K 线时间戳是行情源自己的时钟（MT5 是服务器时间，币安是真实 UTC），
             # 倒计时必须换算到同一个时钟上算，否则会整体差出时区。
-            skew = getattr(self._feed, "clock_skew", None)
-            now = time.time() + (skew() if skew else 0.0)
             now = MT5.server_now() if self.source == "mt5" else time.time()
             countdown = int(self.forming["time"] + self.tf_sec - now) if self.forming else None
             pos_v, pend_v, tent = self._view_pos_pend(st)

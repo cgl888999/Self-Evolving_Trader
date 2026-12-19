@@ -99,12 +99,12 @@ def test_pending_switch_reports_booting_and_applies_without_context_lock(tmp_pat
     assert st["interval"] == "4h"
     assert "countdown" not in st
 
-    # Hold class-level _context_lock on another thread (simulating another market calling LLM)
+    # Hold this engine's _context_lock on another thread (simulating its AI worker mid-decision)
     held = threading.Event()
     release = threading.Event()
 
     def hold_context():
-        with live.LiveEngine._context_lock:
+        with e._context_lock:
             held.set()
             release.wait(5)
 
