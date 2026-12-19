@@ -31,6 +31,13 @@
     return TIME_UTC ? `${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${hm(t)}`
                     : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm(t)}`;
   };
+  const fmtCountdown = sec => {
+    const s = Math.max(0, Math.floor(sec));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+    return h > 0 ? `${pad(h)}:${pad(m)}:${pad(r)}` : `${pad(m)}:${pad(r)}`;
+  };
+  const hm = t => { const d = new Date(t * 1000); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+  const mdhm = t => { const d = new Date(t * 1000); return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm(t)}`; };
   const fx = (v, d = 2) => (v === null || v === undefined || v === 0 || isNaN(v)) ? "—" : Number(v).toFixed(d);
   const esc = s => String(s ?? "").replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
 
@@ -494,6 +501,8 @@
       'baseTag', 'highTag', 'cdLabel'].forEach(id => $(id).replaceChildren());
     ['symName', 'price', 'cdNum'].forEach(id => $(id).textContent = '—');
     $('cdProg').style.strokeDashoffset = '119.4';
+    const cdBox = $('cdNum').closest('.countdown');
+    if (cdBox) cdBox.title = '距本根收盘';
     $('price').classList.remove('up', 'down'); $('toast').classList.remove('show');
     setAi({main: '切换中', sub: '正在刷新行情'});
     notifiedFeedFailure = '';
@@ -860,7 +869,11 @@
       $("tfChip").textContent = s.interval || "";
       $("hiTf").textContent = "";
       $("price").textContent = "—";
-      $("cdNum").textContent = "—";
+      $("cdNum").textContent = "--:--";
+      $("cdProg").style.strokeDashoffset = "119.4";
+      $("cdLabel").textContent = s.interval ? `${s.interval} 收盘` : "本根收盘";
+      const cdBox = $("cdNum").closest(".countdown");
+      if (cdBox) cdBox.title = s.interval ? `距本根 ${s.interval} 收盘` : "距本根收盘";
       $("aiPill").title = s.error || "正在连接行情…";
       setAi({ err: s.error || "正在连接行情…" });
       return;
@@ -968,17 +981,25 @@
                     engaged: "下一根收盘决策", planning: "准备开局" }[a.phase] || a.phase;
       setAi({ main: a.phase === "skipping" ? "AI 观望" : "AI 待命", sub, busy });
     }
-    if (s.countdown != null) {
-      $("cdNum").textContent = `${pad(Math.floor(s.countdown / 60))}:${pad(s.countdown % 60)}`;
-      $("cdProg").style.strokeDashoffset = (119.4 * s.countdown / (s.tf_sec || 900)).toFixed(1);
+    const tfSec = s.tf_sec || 900;
+    const hasCd = s.countdown != null && isFinite(s.countdown);
+    if (hasCd) {
+      const clamped = Math.max(0, Math.min(tfSec, s.countdown));
+      $("cdNum").textContent = fmtCountdown(s.countdown);
+      $("cdProg").style.strokeDashoffset = (119.4 * clamped / tfSec).toFixed(1);
+    } else {
+      $("cdNum").textContent = "--:--";
+      $("cdProg").style.strokeDashoffset = "119.4";
     }
     baseTagTxt = (s.interval || "").toUpperCase();
     highTagTxt = (s.high_interval || "").toUpperCase();
     $("baseTag").textContent = baseTagTxt;
     $("highTag").textContent = subMode === "vol" ? baseTagTxt : highTagTxt;
-    $("cdLabel").textContent = `${s.interval || ""} 收盘`;
-    const cd = s.countdown != null ? `${pad(Math.floor(s.countdown / 60))}:${pad(s.countdown % 60)} 后收盘` : "";
-    $("streamSub").textContent = a.paused ? "已暂停" : a.busy ? `分析中 · ${a.task}` : `等待下一根 · ${cd}`;
+    $("cdLabel").textContent = s.interval ? `${s.interval} 收盘` : "本根收盘";
+    const cdBox = $("cdNum").closest(".countdown");
+    if (cdBox) cdBox.title = s.interval ? `距本根 ${s.interval} 收盘` : "距本根收盘";
+    const cd = hasCd ? `${fmtCountdown(s.countdown)} 后收盘` : "";
+    $("streamSub").textContent = a.paused ? "已暂停" : a.busy ? `分析中 · ${a.task}` : (cd ? `等待下一根 · ${cd}` : "等待下一根");
     updateAtrPts(s);
   }
 

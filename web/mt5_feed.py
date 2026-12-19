@@ -9,6 +9,7 @@ import re
 import threading
 import time
 import pandas as pd
+from sim.config import TF_SECONDS
 
 try:
     from . import mt5_trade as TRADE
@@ -41,7 +42,39 @@ def _clear_names(*_args):
 
 
 TRADE.on_account_change(_clear_names)
+_server_offset: int | None = None
+_last_tick_times: dict[str, int] = {}
 
+
+def _update_clock_offset(mt5, symbol: str, forming: dict, tf_sec: int) -> None:
+    """根据 MT5 实时 tick 校准经纪商服务器时间与 UTC 的偏移（秒），避免倒计时多出 2~3 小时。"""
+    global _server_offset
+    get_tick = getattr(mt5, "symbol_info_tick", None)
+    if get_tick is None:
+        return
+    try:
+        tick = get_tick(symbol)
+    except Exception:
+        return
+    tick_time = int(getattr(tick, "time", 0) or 0)
+    if tick_time <= 0:
+        return
+    bar_time = int(forming["time"])
+    if not (bar_time <= tick_time <= bar_time + tf_sec):
+        return
+    raw_offset = tick_time - time.time()
+    if abs(raw_offset) > 14 * 3600:
+        return
+    prev = _last_tick_times.get(symbol)
+    _last_tick_times[symbol] = tick_time
+    if _server_offset is not None and (prev is None or tick_time <= prev):
+        return
+    # 经纪商服务器时区均为 30 分钟（通常整小时）整数倍，四舍五入可消除短暂 tick 延迟。
+    _server_offset = int(round(raw_offset / 1800) * 1800)
+
+
+def server_now() -> float:
+    return time.time() + (_server_offset or 0)
 
 def _candidates(symbol, names):
     if symbol in names:
@@ -120,7 +153,17 @@ def resolve(symbol):
 
 
 def _terminal():
-    global _names
+    global _mt5, _names
+    if _mt5 is not None:
+        info = _mt5.terminal_info()
+        if info is not None and info.connected:
+            return _mt5
+        _mt5.shutdown()
+        _mt5 = None
+        _names = ()
+        _last_tick_times.clear()
+        global _server_offset
+        _server_offset = None
     try:
         return TRADE.terminal()
     except RuntimeError:
@@ -195,5 +238,6 @@ def _klines(symbol, interval, limit):
         raise RuntimeError(f"MT5 暂无足够行情：{symbol} {interval}（{mt5.last_error()}）")
     _update_skew(mt5, symbol, rates, interval, time.time())
     rows = [{"time": int(r["time"]), **{k: float(r[k]) for k in _COLUMNS[1:]}} for r in rates]
+    _update_clock_offset(mt5, symbol, rows[-1], TF_SECONDS[interval])
     # MT5 按旧到新返回，位置 0 的最新一根只用于显示，不交给 AI。
     return pd.DataFrame(rows[:-1], columns=_COLUMNS), rows[-1]

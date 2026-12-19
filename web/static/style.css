@@ -257,8 +257,8 @@ button { font: inherit; color: inherit; }
 .cd-track { fill: none; stroke: rgba(120,190,235,.14); stroke-width: 3; }
 .cd-prog { fill: none; stroke: url(#none); stroke: var(--accent); stroke-width: 3; stroke-linecap: round; stroke-dasharray: 119.4; stroke-dashoffset: 119.4; transition: stroke-dashoffset .9s linear; filter: drop-shadow(0 0 4px rgba(94,234,212,.7)); }
 .cd-text { display: flex; flex-direction: column; line-height: 1.1; }
-.cd-num { font: 700 18px var(--mono); }
-.cd-label { font-size: 10px; color: var(--muted); letter-spacing: .1em; }
+.cd-num { font: 700 18px var(--mono); white-space: nowrap; }
+.cd-label { font-size: 10px; color: var(--muted); letter-spacing: .1em; white-space: nowrap; }
 
 /* ---------------- 主区 ---------------- */
 .main { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) var(--side-w); gap: 10px; transition: grid-template-columns .3s ease; }
