@@ -565,7 +565,7 @@
     marketData = data;
     const list = $('marketList');
     const old = new Map([...list.children].map(el => [el.dataset.id, el]));
-    $('marketCount').textContent = `${data.markets.length} / ${data.max_markets}`;
+    $('marketCount').textContent = `${data.markets.length}`;
     for (const m of data.markets) {
       let card = old.get(m.id);
       if (!card) {
@@ -737,8 +737,7 @@
   function updateEstimate() {
     const {source, symbols, intervals} = batchValues();
     $('marketSymbols').placeholder = source === 'mt5' ? 'XAUUSD EURUSD' : source === 'tradingview' ? 'OANDA:XAUUSD, NASDAQ:AAPL' : 'BTCUSDT, ETHUSDT';
-    const slots = marketData.max_markets - marketData.markets.length;
-    $('marketEstimate').textContent = `${symbols.length} 个品种 × ${intervals.length} 个周期 · 剩余 ${slots} 个名额。重复组合会跳过，添加后显示首个新市场。`;
+    $('marketEstimate').textContent = `${symbols.length} 个品种 × ${intervals.length} 个周期。重复组合会跳过，添加后显示首个新市场。`;
   }
   $('marketAdd').onclick = async () => {
     if (!activeId || !marketData || mutating) return;

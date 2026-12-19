@@ -4,7 +4,6 @@ from __future__ import annotations
 import gzip
 import json
 import math
-import os
 import re
 import threading
 import zlib
@@ -14,22 +13,7 @@ from sim import config as C
 from . import live, live_checkpoint
 
 SETTINGS_FILE = C.DATA_DIR / 'web' / '.multi_settings.json'
-# 不再限制 12 个市场，但每个市场各起一套线程并按 1.5s 各轮询一次行情，
-# 线程数、内存和接口请求量都随市场数线性增长，所以留一个可配置的安全上限：
-# 默认值够日常使用，确实要更多可用环境变量 CGL_MAX_MARKETS 放大，但不超过硬上限。
-DEFAULT_MAX_MARKETS = 64
-HARD_MAX_MARKETS = 500
-
-
-def _max_markets():
-    try:
-        value = int(os.environ.get('CGL_MAX_MARKETS', ''))
-    except (TypeError, ValueError):
-        return DEFAULT_MAX_MARKETS
-    return max(1, min(HARD_MAX_MARKETS, value))
-
-
-MAX_MARKETS = _max_markets()
+# 品种 × 周期组合数量不设上限：每路各起一套线程并各自轮询行情，能开多少由机器资源决定。
 _FIELDS = ('source', 'symbol', 'interval')
 _RULES = {'atr_mult': ('ATR_MULT', float, .1, 3.),
           'min_tp1_atr': ('MIN_TP1_ATR', float, 0., 10.),
@@ -111,8 +95,8 @@ class MarketManager:
             # 不把损坏的多路设置当作「首次使用」，以免回退到单路并覆盖原档。
             data = json.loads(self.path.read_text(encoding='utf-8-sig'))
             rows = data['markets']
-        if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_MARKETS:
-            raise ValueError(f'监控市场数量无效（{len(rows) if isinstance(rows, list) else 0} 个，上限 {MAX_MARKETS}）')
+        if not isinstance(rows, list) or not rows:
+            raise ValueError(f'监控市场数量无效（{len(rows) if isinstance(rows, list) else 0} 个）')
         self.shared = _globals(data)
         for key, (attr, *_) in _RULES.items():
             setattr(C, attr, self.shared[key])
@@ -232,7 +216,7 @@ class MarketManager:
                                         # 当前趋势状态（五类周期之一，含"震荡区间"）
                                         cycle=(state.get('plan') or {}).get('cycle'),
                                         last_action=(state.get('last_decision') or {}).get('action', '')))
-            return dict(active=self.active, markets=markets, max_markets=MAX_MARKETS, **status)
+            return dict(active=self.active, markets=markets, **status)
 
     def add(self, body):
         with self.lock:
@@ -255,8 +239,6 @@ class MarketManager:
                         if key not in occupied:
                             additions.append(key)
                             occupied.add(key)
-                        if len(self.engines) + len(additions) > MAX_MARKETS:
-                            raise ValueError(f'最多同时监控 {MAX_MARKETS} 个市场')
                 if additions and source in live._BINANCE_SOURCES:
                     for sym in dict.fromkeys(item[1] for item in additions):
                         if sym not in live._presets(source):

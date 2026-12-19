@@ -58,7 +58,7 @@ def test_cartesian_limit_and_resume(factory):
     assert live.LiveEngine.start.call_count == 6
     assert m.add(batch())['added'] == 0
     assert m.add(batch(source='binance'))['added'] == 6
-    # 12 个的硬上限已取消，上限由 markets.MAX_MARKETS 控制（见 test_market_cap_is_configurable）
+    # 品种 × 周期组合数量不设上限
     assert len(m.engines) == 12
     m.toggle()
     restored = factory()
@@ -70,17 +70,16 @@ def test_cartesian_limit_and_resume(factory):
     assert factory().add(batch('XAUUSD', ['1h'], 'mt5'))['active'] == 'm13'
 
 
-def test_market_cap_is_configurable(factory, monkeypatch):
-    # 上限不再是写死的 12，而是一个可配置的安全值
-    assert markets.DEFAULT_MAX_MARKETS >= 12
-    assert markets.DEFAULT_MAX_MARKETS <= markets.HARD_MAX_MARKETS
-    monkeypatch.setattr(markets, 'MAX_MARKETS', 3)
+def test_no_market_count_cap(factory):
+    # 品种 × 周期组合数量不设上限，也不再有可配置的名额
+    assert not hasattr(markets, 'MAX_MARKETS')
     m = factory()
-    assert m.add(batch('BTCUSDT,ETHUSDT', ['5m']))['ok']
-    assert len(m.engines) == 3
-    result = m.add(batch('XRPUSDT', ['5m']))
-    assert not result['ok'] and '最多同时监控 3 个市场' in result['error']
-    assert len(m.engines) == 3
+    symbols = ','.join(f'COIN{i}USDT' for i in range(40))
+    result = m.add(batch(symbols, ['5m', '15m']))
+    assert result['ok'] and result['added'] == 80
+    assert len(m.engines) == 81
+    assert 'max_markets' not in result
+    assert factory().list_markets() == m.list_markets()
 
 
 def test_remove_flushes_broker_trades_before_stop(factory):
