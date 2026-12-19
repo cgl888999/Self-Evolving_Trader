@@ -25,7 +25,9 @@ _TF_SEC = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800,
 _MAX_OFFSET = 14 * 3600   # 超过这个范围的"时差"只可能是数据过期，不做平移
 _COLUMNS = ["time", "open", "high", "low", "close", "tick_volume"]
 _names = ()  # 仅行情线程读取终端；页面轮询使用最近一次成功读取的目录。
-_skew = [0.0]  # K 线时间戳（服务器时间当 epoch）与本机时钟的差，行情线程每轮刷新。
+_skew = [0.0]  # 服务器时间（当 epoch）- 本机时间，行情线程每轮刷新；服务器时钟对所有品种一致。
+_skew_obs = {}  # 品种 -> [(本机时刻, 该品种反推出的时差)]。多路行情各跑各的，不能互相覆盖。
+_SKEW_TTL = 120.0           # 只采信最近这段时间的观测：跨夏令时/换账户后能及时跟上
 _PRESET_TTL = 30.0          # 品种清单缓存时间：终端目录变动不频繁，别每次都打终端
 _preset_cache = {"t": 0.0, "names": ()}
 
@@ -35,6 +37,7 @@ def _clear_names(*_args):
     global _names
     _names = ()
     _preset_cache["names"] = ()
+    _skew_obs.clear()
 
 
 TRADE.on_account_change(_clear_names)
@@ -132,15 +135,48 @@ def klines(symbol: str, interval: str, limit: int) -> tuple[pd.DataFrame, dict]:
 
 
 def _server_offset(forming_time, tf_sec):
-    """经纪商服务器时间与真实 epoch 的时差（通常整小时）。
+    """用未收盘 K 线的开线时间反推时差（读不到报价时的兜底）。
 
     MT5 把服务器时间直接当成 Unix 时间戳返回，本机时钟是另一个时区；
-    所以策对倒计时、以及"这根 K 线还有多久收盘"要用服务器时钟来算。
-    用未收盘那根 K 线的开线时间反推：
+    所以倒计时、以及"这根 K 线还有多久收盘"要用服务器时钟来算。
     (本机时间 - 开线时间) = 这根已走过的时长 - 时差，向下取整到周期即得 -时差。
+    只在周期不超过 15 分钟时结果唯一：周期更大时会把时差凑成周期的整数倍。
     """
     offset = -int((time.time() - forming_time) // tf_sec) * tf_sec
     return offset if abs(offset) <= _MAX_OFFSET else 0
+
+
+def _update_skew(mt5, symbol, rates, interval, now):
+    """刷新全局时差。经纪商服务器时钟对所有品种一致，但多路监控会同时读休市品种：
+    休市品种的报价/K 线停在收盘时刻，反推出来的时差偏小；正在交易的品种反推出来才是真值。
+    所以每个品种各记一份观测，取最近一段时间里最大的那个，休市品种就带不偏时差。
+    """
+    stamp = 0
+    try:
+        tick = mt5.symbol_info_tick(symbol)
+        stamp = int(getattr(tick, "time", 0) or 0) if tick is not None else 0
+    except Exception:
+        stamp = 0
+    if stamp > 0:
+        # 报价时间就是服务器"现在"（略有延迟），四舍五入到整分钟即得券商的整分钟时区偏移
+        offset = round((stamp - now) / 60.0) * 60.0
+    else:
+        tf_sec = _TF_SEC[interval]
+        if tf_sec > 900:
+            return
+        offset = float(_server_offset(int(rates[-1]["time"]), tf_sec))
+        if offset == 0:
+            return
+    if abs(offset) > _MAX_OFFSET:
+        return
+    for name in list(_skew_obs):
+        kept = [(seen, value) for seen, value in _skew_obs[name] if now - seen <= _SKEW_TTL]
+        if kept:
+            _skew_obs[name] = kept
+        else:
+            del _skew_obs[name]
+    _skew_obs.setdefault(symbol, []).append((now, offset))
+    _skew[0] = max(value for obs in _skew_obs.values() for _, value in obs)
 
 
 def clock_skew() -> float:
@@ -157,7 +193,7 @@ def _klines(symbol, interval, limit):
     rates = mt5.copy_rates_from_pos(symbol, timeframe, 0, limit + 1)
     if rates is None or len(rates) < 2:
         raise RuntimeError(f"MT5 暂无足够行情：{symbol} {interval}（{mt5.last_error()}）")
-    _skew[0] = float(_server_offset(int(rates[-1]["time"]), _TF_SEC[interval]))
+    _update_skew(mt5, symbol, rates, interval, time.time())
     rows = [{"time": int(r["time"]), **{k: float(r[k]) for k in _COLUMNS[1:]}} for r in rates]
     # MT5 按旧到新返回，位置 0 的最新一根只用于显示，不交给 AI。
     return pd.DataFrame(rows[:-1], columns=_COLUMNS), rows[-1]
