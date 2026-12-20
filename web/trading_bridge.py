@@ -27,8 +27,10 @@ _MAX_OPEN_FAIL = 3       # 市价补单连续失败多少次后放弃本局
 _MAX_MISSING = 3         # 连续几次确认"券商侧没有这笔持仓"后才判定为幽灵仓
 # 这些返回码重试也不会有不同结果：撤掉模拟挂单，避免它按旧价"成交"出幽灵仓
 _FATAL_RETCODES = {10013, 10014, 10015, 10016, 10017, 10018, 10019, 10027, 10030}
-# 本地校验失败（没发到券商）时的关键词：同样是确定性失败
-_FATAL_HINTS = ("止损", "入场价", "手数", "无效", "必须", "品种", "invalid")
+# 本地校验失败（没发到券商）时的关键词：同样是确定性失败。
+# 注意不含"入场价"：入场价不满足 stops_level 多半是现价刚越过触发价，属于暂时状态，
+# 等价格回来就能挂，或等模拟成交后按市价补单（见 _place 的 pending_entry_ready 预检）。
+_FATAL_HINTS = ("止损", "手数", "无效", "必须", "品种", "invalid")
 
 
 def _passive(engine) -> bool:
@@ -215,12 +217,24 @@ class TradingBridge:
                 if allow_open:
                     self._place(want)
                 return
-            r = mt5_trade.modify_order(cur["ticket"], entry=self._px(want.entry),
+            new_entry = self._px(want.entry)
+            if self._float_diff(cur.get("entry"), new_entry):
+                # 改价前先看现价还允不允许挂在这个位置，免得券商每轮都拒、日志刷屏
+                ready, why = mt5_trade.pending_entry_ready(self.engine.symbol, want.kind,
+                                                           want.side, new_entry)
+                if not ready:
+                    self._say_once(f"挂单暂不能改价（{why}），等价格回到有效区间")
+                    return
+            r = mt5_trade.modify_order(cur["ticket"], entry=new_entry,
                                        sl=self._px(want.sl), tp=self._px(want.tp2))
             if r.get("ok"):
                 with self._lock:
                     self._order.update(entry=self._px(want.entry), sl=self._px(want.sl),
                                        tp=self._px(want.tp2), sig=sig)
+                return
+            if "stops_level" in str(r.get("error") or ""):
+                # 改价被 stops_level 挡住只是暂时状态，保留券商原有挂单，等价格合适再改
+                self._say_once(f"挂单暂不能改价（{r.get('error')}），等价格回到有效区间")
                 return
             self._say(f"改单失败，撤单重挂：{r.get('error') or r.get('retcode')}")
             if not allow_open:
@@ -277,12 +291,24 @@ class TradingBridge:
         volume, capped = self._volume(entry, sl)
         if volume is None:
             return
+        # 发单前最后一刻再预检一次入场价（手数计算期间价格可能又动了）：
+        # 现价已经越过挂单触发价（或暂时读不到报价）时券商此刻不会收这张单。
+        # 不能当成"券商拒单"撤掉模拟挂单——价格回到有效区间还能挂；若模拟先触发成交，
+        # _sync_position 会按市价补单，模拟和实盘仍然一致。
+        ready, why = mt5_trade.pending_entry_ready(e.symbol, order.kind, order.side, entry)
+        if not ready:
+            self._say_once(f"挂单暂不能下（{why}），等价格回到有效区间或模拟成交后补单")
+            return
         magic = mt5_trade.magic_for(e.symbol, e.interval)
         r = mt5_trade.place_pending(
             e.symbol, order.kind, order.side, entry, sl, tp,
             volume, mt5_trade.comment_for(e.interval, e.symbol, "SET"), magic,
         )
         if not r.get("ok"):
+            if "stops_level" in str(r.get("error") or ""):
+                # 预检之后价格又越过了触发价：同样按暂时不能下处理，不计数、不撤模拟挂单
+                self._say_once(f"挂单暂不能下（{r.get('error')}），等价格回到有效区间或模拟成交后补单")
+                return
             self._say(f"挂单被拒：{r.get('error') or r.get('retcode')}")
             sig = self._signature(order)
             self._place_fail = self._place_fail + 1 if sig == self._place_sig else 1
@@ -333,7 +359,7 @@ class TradingBridge:
                 with self._lock:
                     self._pos.update(sl=self._px(want.sl), tp=self._px(want.tp2))
             else:
-                self._say(f"持仓改单失败：{r.get('error') or r.get('retcode')}")
+                self._say_once(f"持仓改单失败：{r.get('error') or r.get('retcode')}")
         if want.half_closed and not cur["half_done"]:
             self._close_half(cur)
 
@@ -744,6 +770,13 @@ class TradingBridge:
         with self._lock:
             self._note, self._note_t = text, time.time()
         log.info("交易桥接：%s", text)
+
+    def _say_once(self, text: str) -> None:
+        """同一句提示在有效期内只记一次日志，避免每轮同步都刷屏。"""
+        with self._lock:
+            same = self._note == text and time.time() - self._note_t <= _NOTE_KEEP
+        if not same:
+            self._say(text)
 
 
 class _LivePos(dict):

@@ -242,3 +242,18 @@ def test_account_and_trade_routes(factory, monkeypatch):
             assert missing['ok'] is False and missing['error'] == '交易模块未就绪'
             assert (await client.get('/api/trade')).json()['enabled'] is False
     asyncio.run(run())
+
+
+def test_max_concurrent_ai_setting_roundtrip(factory):
+    m = factory()
+    assert C.MAX_CONCURRENT_AI == 0          # 默认 0 = 不限制
+    res = m.set_config({'max_concurrent_ai': 3})
+    assert res['ok'] and res['config']['max_concurrent_ai'] == 3
+    assert C.MAX_CONCURRENT_AI == 3
+    restored = factory()
+    assert restored.read('get_config')['max_concurrent_ai'] == 3
+    assert C.MAX_CONCURRENT_AI == 3
+    # 负数按 0（不限制）处理
+    res = m.set_config({'max_concurrent_ai': -5})
+    assert res['ok'] and res['config']['max_concurrent_ai'] == 0
+    assert C.MAX_CONCURRENT_AI == 0

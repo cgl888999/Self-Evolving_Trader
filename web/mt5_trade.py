@@ -1113,6 +1113,33 @@ def _send_simple(mt5, request):
 
 # ---------------------------------------------------------------- 写操作
 
+def pending_entry_ready(symbol, kind, side, entry):
+    """只读校验：此刻挂单入场价能否被券商接受（方向 + stops_level），不发单、不记错误。
+
+    返回 (ok, 原因)。价格已经越过挂单触发价时返回 False：买入突破单不能挂在现价下方
+    （卖出突破单不能挂在现价上方，限价单反之）。这种单要么等价格回到有效区间再挂，
+    要么等模拟局按触发价成交后由桥接按市价补单。
+    """
+    kind = str(kind or "").strip().lower()
+    side = str(side or "").strip().lower()
+    if kind not in ("stop", "limit"):
+        return False, f"挂单类型只能是 stop 或 limit：{kind}"
+    if side not in ("buy", "sell"):
+        return False, f"方向只能是 buy 或 sell：{side}"
+    try:
+        entry = float(entry)
+        if not math.isfinite(entry) or entry <= 0:
+            return False, f"挂单价格必须大于 0：{entry}"
+        with _lock:
+            mt5 = terminal()
+            info = _require_symbol(mt5, symbol)
+            bid, ask = _tick(mt5, symbol)
+            _check_entry(kind, side, entry, bid, ask, _min_stop_distance(info))
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)
+
+
 def place_pending(symbol, kind, side, entry, sl, tp, volume, comment, magic):
     """挂突破单/限价单；所有校验失败返回 ok=False，不抛异常。"""
     request = None
@@ -1247,7 +1274,8 @@ def modify_order(ticket, entry=None, sl=None, tp=None):
                     "type_time": _const(mt5, "ORDER_TIME_GTC", 0),
                 }
                 res = _send_simple(mt5, request)
-                return _finish("modify_order", res, request, {10008, 10009},
+                # 10025 = 无变化：券商侧已经就是这些价位，等价于改单成功（幂等）
+                return _finish("modify_order", res, request, {10008, 10009, 10025},
                                fallback_ticket=ticket, symbol=symbol)
             # 持仓：只能改 SL/TP（TRADE_ACTION_SLTP）
             symbol = str(_field(position, "symbol", "") or "")
@@ -1276,7 +1304,8 @@ def modify_order(ticket, entry=None, sl=None, tp=None):
                 "comment": _clip(_field(position, "comment", "") or "MOD"),
             }
             res = _send_simple(mt5, request)
-            return _finish("modify_order", res, request, {10009},
+            # 10025 = 无变化：券商侧已经就是这些止损/止盈，等价于改单成功（幂等）
+            return _finish("modify_order", res, request, {10009, 10025},
                            fallback_ticket=ticket, symbol=symbol)
     except Exception as exc:
         return _fail("modify_order", str(exc), request=request, ticket=_opt_int(ticket))

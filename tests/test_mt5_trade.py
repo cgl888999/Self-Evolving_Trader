@@ -187,6 +187,10 @@ class FakeMT5:
             order = next((o for o in self.orders if o.ticket == int(request["order"])), None)
             if order is None:
                 return SimpleNamespace(retcode=10013, comment="Order not found", order=0, deal=0)
+            if (order.price_open == request["price"] and order.sl == request["sl"]
+                    and order.tp == request["tp"]):
+                return SimpleNamespace(retcode=10025, comment="No changes",
+                                       order=order.ticket, deal=0)
             order.price_open = request["price"]
             order.sl = request["sl"]
             order.tp = request["tp"]
@@ -196,6 +200,9 @@ class FakeMT5:
             pos = next((p for p in self.positions if p.ticket == int(request["position"])), None)
             if pos is None:
                 return SimpleNamespace(retcode=10013, comment="Position not found", order=0, deal=0)
+            if pos.sl == request["sl"] and pos.tp == request["tp"]:
+                return SimpleNamespace(retcode=10025, comment="No changes",
+                                       order=pos.ticket, deal=0)
             pos.sl = request["sl"]
             pos.tp = request["tp"]
             return SimpleNamespace(retcode=self.TRADE_RETCODE_DONE, comment="Done",
@@ -389,6 +396,20 @@ class MT5TradeTests(unittest.TestCase):
         self.assertEqual(self.fake.requests, [])
         self.assertGreaterEqual(len(mt5_trade.last_errors()), 3)
 
+    def test_pending_entry_ready_is_quiet(self):
+        # bid=2000.0 / ask=2000.2，stops_level=20 × point 0.01 => 最小距离 0.2
+        self.assertEqual(mt5_trade.pending_entry_ready("XAUUSD", "stop", "buy", 2010.0), (True, ""))
+        ok, why = mt5_trade.pending_entry_ready("XAUUSD", "stop", "buy", 2000.3)
+        self.assertFalse(ok)
+        self.assertIn("stops_level", why)
+        # 现价已经越过买入突破单触发价：此刻不能挂，但这是暂时状态，不该记成错误
+        self.assertEqual(mt5_trade.pending_entry_ready("XAUUSD", "limit", "buy", 1999.5), (True, ""))
+        ok, why = mt5_trade.pending_entry_ready("XAUUSD", "limit", "buy", 2000.1)
+        self.assertFalse(ok)
+        self.assertIn("stops_level", why)
+        self.assertEqual(mt5_trade.last_errors(), [])
+        self.assertEqual(self.fake.requests, [])
+
     def test_symbol_select_failure_rejected(self):
         self.fake.select_fail.add("XAUUSD")
         res = mt5_trade.open_market("XAUUSD", "buy", 0.01, 1990.0, 2010.0, "SET 15m XAUUSD", 770104)
@@ -427,6 +448,26 @@ class MT5TradeTests(unittest.TestCase):
                                  FakeMT5.ORDER_FILLING_FOK,
                                  FakeMT5.ORDER_FILLING_RETURN])
         self.assertEqual(res["request"]["type_filling"], FakeMT5.ORDER_FILLING_RETURN)
+
+    def test_modify_no_changes_is_success(self):
+        # 券商返回 10025（No changes）说明价位已经是目标值，按成功处理，不记错误
+        magic = mt5_trade.magic_for("XAUUSD", "15m")
+        res = mt5_trade.place_pending("XAUUSD", "stop", "buy", 2010.0, 2005.0, 2020.0,
+                                      0.01, "SET 15m XAUUSD", magic)
+        self.assertTrue(res["ok"], res)
+        same = mt5_trade.modify_order(res["ticket"], entry=2010.0, sl=2005.0, tp=2020.0)
+        self.assertTrue(same["ok"], same)
+        self.assertEqual(same["retcode"], 10025)
+        self.assertEqual(same["ticket"], res["ticket"])
+        self.assertEqual(mt5_trade.last_errors(), [])
+
+        opened = mt5_trade.open_market("XAUUSD", "buy", 0.01, 1990.0, 2010.0,
+                                       "SET 15m XAUUSD", magic + 1)
+        self.assertTrue(opened["ok"], opened)
+        pos_same = mt5_trade.modify_order(opened["ticket"], sl=1990.0, tp=2010.0)
+        self.assertTrue(pos_same["ok"], pos_same)
+        self.assertEqual(pos_same["retcode"], 10025)
+        self.assertEqual(mt5_trade.last_errors(), [])
 
     def test_modify_cancel_close_flow(self):
         magic = mt5_trade.magic_for("XAUUSD", "15m")

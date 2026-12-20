@@ -1611,6 +1611,13 @@
             <button data-f="cards_per_side" data-d="5">+</button></div></div>
           <div class="set-hint">每次决策的正向、负向案例各自上限。新卡按动作相对不动的模拟净差分类，旧版 V2 仅按整局盈亏补充。</div>
         </div>
+        <div class="settings-item">
+          <div class="set-row"><label>同时执行 AI 分析上限</label>
+            <div class="stepper"><button data-f="max_concurrent_ai" data-d="-1" aria-label="减少 AI 并发上限">−</button>
+            <b id="vMaxAi">${CFG.max_concurrent_ai}</b><span>个</span>
+            <button data-f="max_concurrent_ai" data-d="1" aria-label="增加 AI 并发上限">+</button></div></div>
+          <div class="set-hint">多个市场同时要分析时，最多允许多少个同时调用模型。默认 0 = 不限制；设成 1 表示同一时刻只跑一个市场的 AI，其余市场排队等名额。</div>
+        </div>
       </div>
 
       <div class="card"><div class="card-h"><span class="card-t">CHART · 图上显示</span></div>
@@ -1744,9 +1751,9 @@
     };
     $("tab-settings").querySelectorAll(".stepper button").forEach(b => b.onclick = async () => {
       const f = b.dataset.f, d = parseFloat(b.dataset.d);
-      const cur = Number(CFG[f]) + d;
+      const cur = Math.max(0, Number(CFG[f]) + d);
       const r = await postCfg({ [f]: cur });
-      if (r) { CFG = r.config; const el = { min_tp1_atr: "vMinTp1", atr_mult: "vAtr", cards_per_side: "vCards" }[f]; if (el) $(el).textContent = CFG[f]; }
+      if (r) { CFG = r.config; const el = { min_tp1_atr: "vMinTp1", atr_mult: "vAtr", cards_per_side: "vCards", max_concurrent_ai: "vMaxAi" }[f]; if (el) $(el).textContent = CFG[f]; }
     });
     for (const [id, key, available, target, label, message] of [
       ["setOF", "orderflow", isBinance, "binance_spot", "币安现货", "此辅助使用币安合约和期权接口，在币安现货与合约模式下均可开启。"],

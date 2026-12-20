@@ -7,6 +7,7 @@ import math
 import sys
 import threading
 import time
+from contextlib import asynccontextmanager
 from uuid import uuid4
 from pathlib import Path
 
@@ -41,9 +42,20 @@ VIZ = ROOT / "viz"
 PORT = 8777
 RUN_ID = uuid4().hex
 
-app = FastAPI(title="Self-Evolving Trader Live")
 manager = None
 engine = None
+
+
+@asynccontextmanager
+async def _lifespan(_app):
+    threading.Thread(target=(manager or engine).start, daemon=True).start()
+    try:
+        yield
+    finally:
+        (manager or engine).stop()
+
+
+app = FastAPI(title="Self-Evolving Trader Live", lifespan=_lifespan)
 if C.MULTI_MARKET_ENABLED:
     from web.markets import MarketManager
     manager = MarketManager()
@@ -163,16 +175,6 @@ def _set_market_switch(market_id: str | None, on: bool):
     if manager is not None:
         return manager.set_config({"trade_market": on}, market_id)
     return engine.set_config({"trade_market": on})
-
-
-@app.on_event("startup")
-def _start():
-    threading.Thread(target=(manager or engine).start, daemon=True).start()
-
-
-@app.on_event('shutdown')
-def _stop():
-    (manager or engine).stop()
 
 
 if manager is not None:

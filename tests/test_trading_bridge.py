@@ -28,6 +28,7 @@ class FakeTrade:
         self.volume = 0.10
         self.capped = False
         self.fail = set()          # 方法名 -> 让它失败
+        self.entry_wait = None     # 非空时 pending_entry_ready 返回 (False, 该原因)
 
     # --- 契约 API ---
     def trading_enabled(self):
@@ -53,6 +54,12 @@ class FakeTrade:
 
     def magic_for(self, symbol, interval):
         return 770100
+
+    def pending_entry_ready(self, symbol, kind, side, entry):
+        self.calls.append(("pending_entry_ready", symbol, kind, side, entry))
+        if self.entry_wait:
+            return False, self.entry_wait
+        return True, ""
 
     def place_pending(self, symbol, kind, side, entry, sl, tp, volume, comment, magic):
         self.calls.append(("place_pending", symbol, kind, side, entry, sl, tp, volume, comment))
@@ -247,6 +254,49 @@ def test_rejected_pending_is_not_remembered(env):
     env.bridge.sync()
     assert env.bridge.snapshot()["order"] is None
     assert env.bridge.state_note()["text"]
+
+
+def test_entry_past_market_waits_instead_of_dropping(env):
+    """现价已越过突破单触发价（stops_level 不满足）时先不挂，绝不能撤掉模拟挂单。"""
+    env.fake.entry_wait = "买入突破单入场价 60.42 需高于现价卖价 60.69 至少 0.5（stops_level）"
+    env.engine.runner.state.pending = _order(kind="stop", side="buy", entry=60.42, sl=59.0, tp2=64.0)
+    env.engine.runner.drop_pending = lambda reason="": pytest.fail("不能撤掉模拟挂单")
+    env.fake.calls.clear()
+    for _ in range(5):
+        env.bridge.sync()
+    assert not any(c[0] == "place_pending" for c in env.fake.calls)
+    assert env.engine.runner.state.pending is not None
+    assert "暂不能下" in env.bridge.state_note()["text"]
+    # 价格回到有效区间、券商能收单了就正常挂上
+    env.fake.entry_wait = None
+    env.bridge.sync()
+    assert any(c[0] == "place_pending" for c in env.fake.calls)
+    assert env.bridge.snapshot()["order"] is not None
+
+
+def test_entry_past_market_fills_sim_then_opens_market(env):
+    """等价格回不来、模拟按触发价成交后，桥接按市价补单，交易不能丢。"""
+    env.fake.entry_wait = "买入突破单入场价 60.42 需高于现价卖价 60.69 至少 0.5（stops_level）"
+    env.engine.runner.state.pending = _order(kind="stop", side="buy", entry=60.42, sl=59.0, tp2=64.0)
+    env.bridge.sync()
+    env.engine.runner.state.pending = None
+    env.engine.runner.state.position = _position(entry=60.42, sl=59.0, tp2=64.0)
+    env.bridge.sync()
+    opens = [c for c in env.fake.calls if c[0] == "open_market"]
+    assert len(opens) == 1
+    assert not any(c[0] == "place_pending" for c in env.fake.calls)
+
+
+def test_modify_entry_past_market_waits(env):
+    """改挂单价时同样先预检：不满足 stops_level 就先不改，也不能撤单重挂。"""
+    env.engine.runner.state.pending = _order(kind="stop", side="buy", entry=61.0, sl=59.0, tp2=64.0)
+    env.bridge.sync()
+    env.fake.calls.clear()
+    env.fake.entry_wait = "买入突破单入场价 60.42 需高于现价卖价 60.69 至少 0.5（stops_level）"
+    env.engine.runner.state.pending = _order(kind="stop", side="buy", entry=60.42, sl=59.0, tp2=64.0)
+    env.bridge.sync()
+    assert not any(c[0] in ("modify_order", "place_pending", "cancel_order") for c in env.fake.calls)
+    assert env.fake.pending, "原有券商挂单不能被撤掉"
 
 
 # ---------------- 持仓 ----------------

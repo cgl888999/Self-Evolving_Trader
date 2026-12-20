@@ -1142,6 +1142,12 @@ class LiveEngine:
             self.ai_busy = busy
             self.ai_task = task if busy else ""
 
+    def _note_ai_wait(self):
+        """达到 AI 并发上限、本市场在排队等名额时更新页面上的任务说明。"""
+        with self.lock:
+            if self.ai_busy:
+                self.ai_task = f"排队等 AI 名额（上限 {C.MAX_CONCURRENT_AI}）"
+
     def _next_id(self) -> str:
         prefix = 'live_' if self.instance_id == 'default' else f'live_{self.instance_id}_'
         nums = [int(p.stem[len(prefix):]) for p in LIVE_EP_DIR.glob(prefix + '*.json')
@@ -1200,6 +1206,9 @@ class LiveEngine:
         self.ai.stream_end = self._flush_stream
         self.ai.market_provider = self._market_context
         self.ai.flow_enabled = lambda: bool(self.orderflow_on)
+        stop_event = getattr(self, "_stop_event", None)
+        self.ai.cancel_check = stop_event.is_set if stop_event is not None else None  # 排队等并发名额时响应停止
+        self.ai.on_wait = self._note_ai_wait
         # 本地历史报价属于固定品种和周期，不能用于实时行情的同根先后判定。
         self.runner = EpisodeRunner(self.ai, self._next_id(), use_ticks=False)
 
@@ -1245,6 +1254,8 @@ class LiveEngine:
                 C.MIN_TP1_ATR = max(0.0, min(10.0, float(s["min_tp1_atr"])))
             if "cards_per_side" in s:
                 C.CARDS_PER_SIDE = max(1, min(60, int(s["cards_per_side"])))
+            if "max_concurrent_ai" in s:
+                C.MAX_CONCURRENT_AI = max(0, min(999, int(s["max_concurrent_ai"])))
         except (TypeError, ValueError):
             pass
 
@@ -1255,7 +1266,9 @@ class LiveEngine:
                 "orderflow": self.orderflow_on, "heat_ai": self.heat_ai_on,
                 "trade_market": self.trade_market_on,
                 "atr_mult": C.ATR_MULT, "min_tp1_atr": C.MIN_TP1_ATR,
-                "cards_per_side": C.CARDS_PER_SIDE, "feishu_webhook_url": self.feishu_webhook_url}
+                "cards_per_side": C.CARDS_PER_SIDE,
+                "max_concurrent_ai": C.MAX_CONCURRENT_AI,
+                "feishu_webhook_url": self.feishu_webhook_url}
         try:
             tmp = self.settings_path.with_suffix(".tmp")
             tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1277,6 +1290,7 @@ class LiveEngine:
             "sources": SOURCES,
             "atr_mult": C.ATR_MULT, "min_tp1_atr": C.MIN_TP1_ATR,
             "cards_per_side": C.CARDS_PER_SIDE, "min_tp1_retry": C.MAX_TP1_RETRY,
+            "max_concurrent_ai": C.MAX_CONCURRENT_AI,
             "orderflow": self.orderflow_on,
             "heat_ai": self.heat_ai_on,
             "trade_market": self.trade_market_on,
@@ -1302,6 +1316,8 @@ class LiveEngine:
                 C.MIN_TP1_ATR = max(0.0, min(10.0, float(body["min_tp1_atr"]))); changed.append("TP1最小ATR")
             if "cards_per_side" in body:
                 C.CARDS_PER_SIDE = max(1, min(60, int(body["cards_per_side"]))); changed.append("发卡数")
+            if "max_concurrent_ai" in body:
+                C.MAX_CONCURRENT_AI = max(0, min(999, int(body["max_concurrent_ai"]))); changed.append("AI 并发上限")
             if "orderflow" in body:
                 self.orderflow_on = bool(body["orderflow"]); changed.append("订单流辅助")
             if "heat_ai" in body:

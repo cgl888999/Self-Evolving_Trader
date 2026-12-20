@@ -7,12 +7,84 @@ from __future__ import annotations
 import logging
 import inspect
 import math
+import threading
 import pandas as pd
 from . import llm, prompt as P, config as C
 from .engine import ZonePlan, BarDecision, EpisodeState
 
 
 _LOG = logging.getLogger(__name__)
+
+
+class _AIGate:
+    """全局 AI 分析并发闸门：同时最多跑 C.MAX_CONCURRENT_AI 个分析，0 表示不限制。
+
+    多市场并行时每个市场各有 AI 线程；设了上限后，超出的分析在这里排队，
+    等前面的分析结束后按先后顺序拿到名额。
+    """
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._running = 0
+
+    def acquire(self, cancel=None, on_wait=None) -> bool:
+        """拿一个名额；cancel() 为真时放弃并返回 False。on_wait 在需要排队时通知一次。"""
+        with self._cond:
+            notified = False
+            while True:
+                limit = int(getattr(C, "MAX_CONCURRENT_AI", 0) or 0)
+                if limit <= 0 or self._running < limit:
+                    self._running += 1
+                    return True
+                if cancel is not None and cancel():
+                    return False
+                if not notified and on_wait is not None:
+                    notified = True
+                    try:
+                        on_wait()
+                    except Exception:
+                        pass
+                self._cond.wait(timeout=0.2)
+
+    def release(self) -> None:
+        with self._cond:
+            if self._running > 0:
+                self._running -= 1
+            self._cond.notify_all()
+
+    @property
+    def running(self) -> int:
+        with self._cond:
+            return self._running
+
+
+_AI_GATE = _AIGate()
+
+
+def ai_running() -> int:
+    """当前正在执行的 AI 分析数量（不含排队中的）。"""
+    return _AI_GATE.running
+
+
+class _Slot:
+    """with 语法占一个 AI 并发名额，退出时归还。"""
+
+    def __init__(self, decider: "AIDecider"):
+        self.decider = decider
+        self.held = False
+
+    def __enter__(self):
+        d = self.decider
+        if not _AI_GATE.acquire(cancel=d.cancel_check, on_wait=d._note_wait):
+            raise InterruptedError("监控已停止")
+        self.held = True
+        return self
+
+    def __exit__(self, *exc):
+        if self.held:
+            self.held = False
+            _AI_GATE.release()
+        return False
 
 
 class AIDecider:
@@ -34,7 +106,14 @@ class AIDecider:
         self.stream_open = None         # 实盘：callable(phase)，一根K线决策开始时开一段
         self.stream_factory = None      # 实盘：callable(phase, try_idx)->sink，写入当前段
         self.stream_end = None          # 实盘：callable()，一段结束
+        self.cancel_check = None        # 实盘：callable()->bool，排队等 AI 名额时用来响应停止
+        self.on_wait = None             # 实盘：callable()，因并发上限需要排队时通知一次
         self._turn_try = 0              # 本段内第几次调用模型（0=首次，>0=重试）
+
+    def _note_wait(self):
+        cb = self.on_wait
+        if cb is not None:
+            cb()
 
     def _chat(self, system, user, max_tokens, phase="decide", *, diagnostics=None):
         options = {"candidate_parser": _parse_plan_json} if phase == "plan" else {}
@@ -104,6 +183,10 @@ class AIDecider:
             return True
 
     def plan(self, warmup: pd.DataFrame) -> ZonePlan:
+        with _Slot(self):
+            return self._plan(warmup)
+
+    def _plan(self, warmup: pd.DataFrame) -> ZonePlan:
         self._observe(warmup)
         atr = float(warmup["atr"].iloc[-1])
         min_width = C.MIN_TP1_ATR * atr          # 区间上下价距离至少这么宽（点数）
@@ -171,6 +254,10 @@ class AIDecider:
                         reason=str(d.get("reason", "")), skip=skip)
 
     def decide(self, ctx: pd.DataFrame, state: EpisodeState, *, phase: str = "decide") -> BarDecision:
+        with _Slot(self):
+            return self._decide(ctx, state, phase=phase)
+
+    def _decide(self, ctx: pd.DataFrame, state: EpisodeState, *, phase: str = "decide") -> BarDecision:
         # 用上一根模型报告的周期选 seed 和卡（第一根用开局 plan 的周期）。
         cycle = self.last_cycle
         self._observe(ctx)

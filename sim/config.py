@@ -93,6 +93,7 @@ MAX_TP1_RETRY = 2               # TP1 不够时最多重试几次；仍不够则
 ZONE_LEAVE_ATR = 1.0            # 价格离区间超过这么多 ATR 且无单无仓 -> 结束
 CONTEXT_BARS = 100              # 每次决策给 AI 看的 M15 K 线根数（也是经验卡里存的根数）
 H1_CONTEXT_BARS = 80            # 每次决策给 AI 看多少根"已收盘"的 H1（大周期，防未来函数）
+MAX_CONCURRENT_AI = 0           # 同时执行 AI 分析的最大数量；0 = 不限制（多市场时其余排队等名额）
 
 # 换区间：价格走远时让 AI 重新给上下价
 REZONE_LEAVE_ATR = 2.0          # 收盘离开当前区间这么多 ATR（且无单无仓）-> 换区间

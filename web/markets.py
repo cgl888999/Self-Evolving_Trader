@@ -17,7 +17,8 @@ SETTINGS_FILE = C.DATA_DIR / 'web' / '.multi_settings.json'
 _FIELDS = ('source', 'symbol', 'interval')
 _RULES = {'atr_mult': ('ATR_MULT', float, .1, 3.),
           'min_tp1_atr': ('MIN_TP1_ATR', float, 0., 10.),
-          'cards_per_side': ('CARDS_PER_SIDE', int, 1, 60)}
+          'cards_per_side': ('CARDS_PER_SIDE', int, 1, 60),
+          'max_concurrent_ai': ('MAX_CONCURRENT_AI', int, 0, 999)}
 _SHARED = {'orderflow': 'orderflow_on', 'heat_ai': 'heat_ai_on',
            'feishu_webhook_url': 'feishu_webhook_url'}
 
