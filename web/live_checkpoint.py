@@ -13,9 +13,9 @@ from sim.engine import Episode, EpisodeState, ExecutionCosts, Order, Position, Z
 FIELDS = ('episode_id', 'done', 'skip_events', 'skip_count', 'skip_left', 'active',
           'i0', 'step', 'rezone_count', 'engaged', 'atr', 'upper_band', 'lower_band', '_bars')
 # 增量对话状态一起落盘：重启后能接着上一段上下文，而不是从全新请求开始。
-AI_FIELDS = ('around_time', 'last_cycle', 'usage',
+AI_FIELDS = ('around_time', 'last_cycle', 'usage', 'symbol', 'interval',
              '_convo', '_convo_ready', '_convo_system', '_convo_cycle', '_convo_cards',
-             '_convo_bars', '_last_bar_time', '_last_h1_time',
+             '_convo_bars', '_last_bar_time', '_last_h1_time', '_session_key',
              '_last_extra', '_last_pivots', '_last_state')
 
 
@@ -109,6 +109,9 @@ def restore(engine, path, fresh):
         engine.ai._cards_text = data['ai']['_convo_cards']
         engine.ai._cards_cycle = data['ai'].get('_convo_cycle')
         engine.ai._cards_age = 0
+    if not getattr(engine.ai, '_session_key', None) and engine.ai._last_bar_time:
+        from sim import config as _C
+        engine.ai._session_key = _C.session_key(engine.ai._last_bar_time, engine.ai.symbol, engine.interval)
     if r.ep:
         engine.ai.last_trace = next((s['extra']['trace'] for s in reversed(r.ep.steps)
                                      if (s.get('extra') or {}).get('trace')), None)

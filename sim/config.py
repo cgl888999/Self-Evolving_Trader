@@ -134,6 +134,25 @@ CARD_PROMPT_AFTER = 0           # “之后发生”截断字数；0 = 不截断
 PROMPT_DELTA_MODE = True
 PROMPT_DELTA_RESET_BARS = 10   # 每多少根决策重置一次完整上下文（实测 152k token，20 根历史可能接近上限，先用 10）
 PROMPT_DELTA_MAX_CHARS = 300000  # 增量历史硬上限（字符）；超过就强制重置，防止误把 RESET_BARS 设成 0/过大
+PROMPT_DELTA_MAX_GAP_BARS = 10   # 断档超过这么多根：下一次全量分析、不带旧对话；不超过则增量补齐
+PROMPT_SESSION_RESET = True      # 每个交易日开盘后第一次决策：新会话、全量发送、不带旧对话
+
+# 每个“品种 + 周期”的交易日从服务器时间几点开始（秒，相对 00:00；不写=0）。
+# 键可以是 "SYMBOL" 或 "SYMBOL:5m"；先查 "SYMBOL:5m"，没有再用 "SYMBOL"。
+# 例：某指数在服务器时间 15:30 开盘 -> "NAS100": 15*3600+30*60。
+# MT5 的 K 线时间就是券商服务器时间；币安/TradingView 是 UTC。
+SESSION_DAY_OFFSETS = {}
+SESSION_DAY_OFFSET = 0
+
+
+def session_key(bar_time: int, symbol: str = "", interval: str = "") -> int:
+    """把 K 线时间映射到“交易日”（按品种+周期）。跨交易日时调用方会重置会话。"""
+    sym = str(symbol or "").upper()
+    iv = str(interval or "")
+    offset = SESSION_DAY_OFFSETS.get(
+        f"{sym}:{iv}", SESSION_DAY_OFFSETS.get(sym, SESSION_DAY_OFFSET))
+    return (int(bar_time) - int(offset)) // 86400
+
 COMPRESS_TRIGGER = 45          # 某周期盈利卡或亏损卡攒到这个数 -> 压缩一次
 COMPRESS_KEEP = 30            # 压缩后每侧留几张（让 AI 选）
 OVERLAP_EXCLUDE_DAYS = 0        # 0 = 关闭时间窗口排除；>0 时排除与当前局前后各 N 天重叠的卡

@@ -1270,6 +1270,8 @@ class LiveEngine:
         self.ai = AIDecider(card_provider=scoped_cards,
                             around_time=int(df["time"].iloc[last_idx]),
                             max_tokens_plan=None, max_tokens_decide=None)
+        self.ai.symbol = getattr(self, "symbol", "")   # 交易日开盘重置按品种/周期的服务器时区算
+        self.ai.interval = getattr(self, "interval", "")
         self.ai.stream_open = self._open_stream      # 一根K线决策开始时开一段
         self.ai.stream_factory = self._make_sink     # 每次调用模型写入当前段，重试并进来
         self.ai.stream_end = self._flush_stream

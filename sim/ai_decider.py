@@ -97,6 +97,8 @@ class AIDecider:
         self.temp = temperature
         self.usage = {"prompt": 0, "completion": 0, "calls": 0,
                       "cache_hit": 0, "cache_miss": 0}
+        self.symbol = ""                 # AIDecider 不依赖品种，但交易日按品种/周期开盘偏移
+        self.interval = ""
         self.last_cycle = "震荡区间"   # 上一根模型报告的周期，用于选 seed/卡
         self.last_trace = None          # 最近一次调用的回放数据(prompt/卡/原始输出)
         # 经验卡按周期段落冻结：同一周期内多根 K 线复用同一段卡文本，缓存前缀才稳定。
@@ -113,6 +115,7 @@ class AIDecider:
         self._convo_bars = 0
         self._last_bar_time = None
         self._last_h1_time = None
+        self._session_key = None
         self._last_extra = None
         self._last_pivots = None
         self._last_state = None
@@ -314,6 +317,23 @@ class AIDecider:
         cycle = self.last_cycle
         self._observe(ctx)
         mode = 'manage' if state.position is not None else 'decide'
+        bar_t = int(ctx["time"].iloc[-1])
+        delta_mode = bool(getattr(C, "PROMPT_DELTA_MODE", False))
+        session_now = C.session_key(bar_t, getattr(self, "symbol", ""),
+                                    getattr(self, "interval", "") or C.BASE_TF_LABEL)
+        session_changed = (bool(getattr(C, "PROMPT_SESSION_RESET", False))
+                           and self._session_key is not None
+                           and session_now != self._session_key)
+        max_gap = int(getattr(C, "PROMPT_DELTA_MAX_GAP_BARS", 0) or 0)
+        gap_bars = (0 if self._last_bar_time is None else
+                    max(0, (bar_t - self._last_bar_time) // C.BASE_TF_SEC))
+        gap_reset = (self._last_bar_time is not None and max_gap > 0
+                     and gap_bars > max_gap)
+        if session_changed:
+            # 新交易日：重新选最新卡池，并从全新会话开始，不带上一天的对话。
+            self._cards_text = ""
+            self._cards_cycle = None
+            self._cards_age = 0
         cards_text = self._cards_for(cycle)
         state_text = P.state_to_text(state)
         # 当前 ATR，用来量 TP1 够不够 MIN_TP1_ATR
@@ -332,7 +352,6 @@ class AIDecider:
             dec_kw["include_flow"] = inc_flow
         flow_prefix = ('在决策JSON中增加 flow_effect 字符串，简述市场证据如何影响本次动作；'
                        '没有影响写 none。\n') if self.market_context else ""
-        delta_mode = bool(getattr(C, "PROMPT_DELTA_MODE", False))
         history = None
         stable = ""
         new_t = int(ctx["time"].iloc[-1])
@@ -355,6 +374,8 @@ class AIDecider:
                      or self._convo_cards != cards_text
                      or (reset_bars > 0 and self._convo_bars >= reset_bars)
                      or (max_chars > 0 and len(system) + convo_chars > max_chars)
+                     or session_changed
+                     or gap_reset
                      or (self._last_bar_time is not None and self._last_bar_time < window_start))
             if reset:
                 _, user = P.build_decide_prompt(ctx, state_text, cycle, "", **dec_kw)
@@ -367,6 +388,7 @@ class AIDecider:
                 self._convo_cards = cards_text
                 self._convo_ready = True
                 self._convo_bars = 0
+                self._session_key = session_now
                 self._last_bar_time = new_t
                 self._last_h1_time = new_h1
                 self._last_extra = extra_text
@@ -394,6 +416,7 @@ class AIDecider:
             # 清掉增量对话，避免中途切回增量模式时把两段历史拼在一起。
             self._convo = []
             self._convo_ready = False
+            self._session_key = session_now
             system, user = P.build_decide_prompt(ctx, state_text, cycle, "", **dec_kw)
             if flow_prefix:
                 user = flow_prefix + user

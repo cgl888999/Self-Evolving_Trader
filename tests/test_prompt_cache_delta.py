@@ -129,3 +129,45 @@ def test_delta_mode_off_keeps_full_prompt(monkeypatch):
         assert call["history"] is None
         assert call["stable_user"].startswith(P.CARDS_BLOCK_HEADER)
         assert "当前周期" in call["user"]
+
+
+def test_new_trading_day_starts_fresh_full_context(monkeypatch):
+    calls = []
+    ai = _ai(monkeypatch, calls)
+    state = EpisodeState()
+    # 第 1 个交易日最后一根：95*900；下一根 96*900 进入新交易日
+    ai.decide(_ctx(30, start=66), state)
+    ai.decide(_ctx(31, start=66), state)
+    assert calls[1]["history"] is not None and len(calls[1]["history"]) == 1  # 只剩卡片
+    assert ai.last_trace.get("delta") is False
+    assert "当前周期" in calls[1]["user"]
+
+
+def test_gap_within_ten_bars_stays_incremental(monkeypatch):
+    calls = []
+    ai = _ai(monkeypatch, calls)
+    state = EpisodeState()
+    ai.decide(_ctx(30), state)          # 结束在 29
+    ai.decide(_ctx(40), state)          # 结束在 39：diff 10 根
+    assert ai.last_trace.get("delta") is True
+    assert "新增 K 线" in calls[1]["user"]
+    assert "130.2" in calls[1]["user"]   # 第 30 根
+    assert "139.2" in calls[1]["user"]   # 第 39 根
+
+
+def test_gap_over_ten_bars_forces_full_context(monkeypatch):
+    calls = []
+    ai = _ai(monkeypatch, calls)
+    state = EpisodeState()
+    ai.decide(_ctx(30), state)          # 结束在 29
+    ai.decide(_ctx(41), state)          # 结束在 40：diff 11 根
+    assert ai.last_trace.get("delta") is False
+    assert calls[1]["history"] is not None and len(calls[1]["history"]) == 1
+    assert "当前周期" in calls[1]["user"]
+
+
+def test_session_key_supports_per_timeframe_offsets(monkeypatch):
+    monkeypatch.setattr(C, "SESSION_DAY_OFFSETS", {"TEST:5m": 3600, "TEST": 0})
+    # 同一个 bar，5m 的交易日从 01:00 算，15m 从 00:00 算，边界不同
+    assert C.session_key(1800, "TEST", "5m") != C.session_key(1800, "TEST", "15m")
+    assert C.session_key(1800, "TEST", "15m") == 0
