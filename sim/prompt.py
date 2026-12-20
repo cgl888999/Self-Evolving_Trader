@@ -46,6 +46,72 @@ def fmt_signed_vol(v) -> str:
     return f"+{s}" if x > 0 else f"-{s}"
 
 
+def _price_digits(digits=None) -> int:
+    d = C.PRICE_DIGITS if digits is None else digits
+    try:
+        return max(0, min(8, int(d)))
+    except (TypeError, ValueError):
+        return 2
+
+
+def fmt_price(v, digits=None) -> str:
+    """按当前市场的报价精度（MT5 digits）格式化价格/价差。
+
+    例：XAUUSD digits=2 -> 3663.30；EURUSD digits=5 -> 1.08523；USDJPY digits=3 -> 148.123。
+    """
+    if pd.isna(v):
+        return "-"
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return "-"
+    if not math.isfinite(x):
+        return "-"
+    return f"{x:.{_price_digits(digits)}f}"
+
+
+def fmt_price_signed(v, digits=None) -> str:
+    """带正负号的价差格式化（如距现价 +0.42 / -0.00123）。"""
+    if pd.isna(v):
+        return "-"
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return "-"
+    if not math.isfinite(x):
+        return "-"
+    d = _price_digits(digits)
+    if x == 0:
+        return f"{0:.{d}f}"
+    return ("+" if x > 0 else "-") + f"{abs(x):.{d}f}"
+
+
+def infer_price_digits(values, default: int = 2) -> int:
+    """从价格样本的小数位推断显示精度：没有 MT5 digits 的数据源（币安/TradingView/回测）兜底。
+
+    取样本中出现过的最大小数位（上限 8），至少 default 位，避免高单价品种被少显示精度。
+    """
+    best = 0
+    seen = False
+    for v in values:
+        try:
+            x = float(v)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(x) or x == 0:
+            continue
+        seen = True
+        s = f"{abs(x):.8f}".rstrip("0")
+        dec = len(s.split(".")[1]) if "." in s else 0
+        if dec > best:
+            best = dec
+        if best >= 8:
+            break
+    if not seen:
+        return default
+    return max(int(default), min(8, best))
+
+
 def delta_cvd_series(df: pd.DataFrame) -> tuple[list[float], list[float]] | tuple[None, None]:
     """基于窗口内已有 taker_buy_volume / tick_volume 算逐根主动净量 Δ 与窗口归零累计 CVD。
     无主动买量列或全部无效时返回 (None, None)。"""
@@ -146,13 +212,13 @@ def cvd_pivots_text(df: pd.DataFrame, last_n: int | None = None) -> str:
     lab = lambda idx: idx - (n - 1)
     lines = []
     if len(lows) >= 2:
-        row = " → ".join(f"{lab(i)}低{p:.2f}(cvd {fmt_signed_vol(cvds[i])})" for i, p in lows)
+        row = " → ".join(f"{lab(i)}低{fmt_price(p)}(cvd {fmt_signed_vol(cvds[i])})" for i, p in lows)
         (i1, p1), (i2, p2) = lows[-2], lows[-1]
         if p2 < p1 and cvds[i2] > cvds[i1]:
             row += "（最近两低：价更低而CVD更高）"
         lines.append("近期波段低点：" + row)
     if len(highs) >= 2:
-        row = " → ".join(f"{lab(i)}高{p:.2f}(cvd {fmt_signed_vol(cvds[i])})" for i, p in highs)
+        row = " → ".join(f"{lab(i)}高{fmt_price(p)}(cvd {fmt_signed_vol(cvds[i])})" for i, p in highs)
         (i1, p1), (i2, p2) = highs[-2], highs[-1]
         if p2 > p1 and cvds[i2] < cvds[i1]:
             row += "（最近两高：价更高而CVD更低）"
@@ -209,9 +275,10 @@ def _bars_core(df: pd.DataFrame, last_n: int | None = None, *, include_flow: boo
     base = len(df)
     for k, (_, r) in enumerate(df.iterrows()):
         idx = k - base + 1  # ...-2,-1,0（0=最新一根）
-        row = f"{idx} {r['open']:.2f} {r['high']:.2f} {r['low']:.2f} {r['close']:.2f}"
+        row = (f"{idx} {fmt_price(r['open'])} {fmt_price(r['high'])} "
+               f"{fmt_price(r['low'])} {fmt_price(r['close'])}")
         if has_ema and pd.notna(r["ema20"]):
-            row += f" {r['ema20']:.2f}"
+            row += f" {fmt_price(r['ema20'])}"
         elif has_ema:
             row += " -"                      # 前面 K 线不够算 ema20，占位，保证列对齐
         if has_vol:
@@ -269,8 +336,8 @@ def build_plan_prompt(warmup: pd.DataFrame, min_gap: float = 0.0,
     parts = []
     if min_gap > 0:
         # 程序已算好最小点距，直接告诉 AI，省得它自己估 ATR。
-        parts.append(f"【硬性要求】阻力和支撑的距离（阻力 − 支撑）至少 {min_gap:.2f} 点"
-                     f"（当前 ATR≈{atr:.2f}，={C.MIN_TP1_ATR:g} 个 ATR）。"
+        parts.append(f"【硬性要求】阻力和支撑的距离（阻力 − 支撑）至少 {fmt_price(min_gap)} 点"
+                     f"（当前 ATR≈{fmt_price(atr)}，={C.MIN_TP1_ATR:g} 个 ATR）。"
                      f"达不到就别画区间，判铁丝网给 skip 跳过。")
     if h1:
         parts.append(f"【大周期 {high}（已收盘，定大方向；0=最新已收盘的K线）】\n" + h1)
@@ -376,8 +443,8 @@ def build_decide_prompt(ctx: pd.DataFrame, state_text: str, cycle: str,
     parts = []
     if min_tp1_pts > 0:
         # 程序已算好 TP1 最小点距，直接告诉 AI。
-        parts.append(f"【硬性要求】若下单，TP1 距入场至少 {min_tp1_pts:.2f} 点"
-                     f"（当前 ATR≈{atr:.2f}，={C.MIN_TP1_ATR:g} 个 ATR）。不够会被打回重挑。")
+        parts.append(f"【硬性要求】若下单，TP1 距入场至少 {fmt_price(min_tp1_pts)} 点"
+                     f"（当前 ATR≈{fmt_price(atr)}，={C.MIN_TP1_ATR:g} 个 ATR）。不够会被打回重挑。")
     if cards_text:
         parts.append("【历史案例：按动作相对不动的模拟净差评估，不把整局盈亏归给单步。旧例贡献未知；各步净差不可相加，也不保证重现。】\n" + cards_text)
     m15_close = int(ctx["time"].iloc[-1]) + C.BASE_TF_SEC
@@ -399,16 +466,16 @@ def build_decide_prompt(ctx: pd.DataFrame, state_text: str, cycle: str,
 def state_to_text(state) -> str:
     if state.position is not None:
         p = state.position
-        text = (f"持仓: {p.side} 入场{p.entry:.2f} 止损{p.sl:.2f} "
-                f"tp1={p.tp1:.2f} tp2={p.tp2:.2f} "
+        text = (f"持仓: {p.side} 入场{fmt_price(p.entry)} 止损{fmt_price(p.sl)} "
+                f"tp1={fmt_price(p.tp1)} tp2={fmt_price(p.tp2)} "
                 f"{'(TP1已平半仓，止损锁定，只能延伸TP2)' if p.half_closed else '(止损锁定，只能延伸TP1或TP2)'}")
         if state.pending is not None and state.pending.side != p.side:
             o = state.pending
-            text += (f"\n已挂反向平仓单: {o.kind} {o.side} 触发价{o.entry:.2f}"
+            text += (f"\n已挂反向平仓单: {o.kind} {o.side} 触发价{fmt_price(o.entry)}"
                      "（触及即平仓结束本局，不开新仓；可 cancel 撤销或重下反向单改价）")
         return text
     if state.pending is not None:
         o = state.pending
-        return (f"挂单: {o.kind} {o.side} 入场{o.entry:.2f} 止损{o.sl:.2f} "
-                f"tp1={o.tp1:.2f} tp2={o.tp2:.2f}")
+        return (f"挂单: {o.kind} {o.side} 入场{fmt_price(o.entry)} 止损{fmt_price(o.sl)} "
+                f"tp1={fmt_price(o.tp1)} tp2={fmt_price(o.tp2)}")
     return "空仓，无挂单。"

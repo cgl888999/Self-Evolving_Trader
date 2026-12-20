@@ -87,29 +87,29 @@ class FeishuNotificationTests(unittest.TestCase):
             self._run_bar_and_notify(eng, df, 30, sent)
             self.assertEqual(len(sent), 1)
             self.assertIn("【模拟挂单信号】", sent[-1][1])
-            self.assertIn("入场：100.0 | 止损：95.0", sent[-1][1])
+            self.assertIn("入场：100.00 | 止损：95.00", sent[-1][1])
 
             # bar 31: 更新挂单
             self._run_bar_and_notify(eng, df, 31, sent)
             self.assertEqual(len(sent), 2)
             self.assertIn("【模拟挂单更新】", sent[-1][1])
             self.assertIn("变更：", sent[-1][1])
-            self.assertIn("止盈 2 110.0 → 112.0", sent[-1][1])
+            self.assertIn("止盈 2 110.00 → 112.00", sent[-1][1])
 
             # bar 32: 挂单成交
             self._run_bar_and_notify(eng, df, 32, sent)
             self.assertEqual(len(sent), 3)
             self.assertIn("【模拟挂单成交】", sent[-1][1])
             self.assertIn("多单（突破单）", sent[-1][1])
-            self.assertIn("成交入场：100.5 | 止损：95.5", sent[-1][1])
-            self.assertIn("止盈 1：105.5 | 止盈 2：112.0", sent[-1][1])
+            self.assertIn("成交入场：100.50 | 止损：95.50", sent[-1][1])
+            self.assertIn("止盈 1：105.50 | 止盈 2：112.00", sent[-1][1])
 
             # bar 33: 修改止盈
             self._run_bar_and_notify(eng, df, 33, sent)
             self.assertEqual(len(sent), 4)
             self.assertIn("【模拟修改止盈止损】", sent[-1][1])
-            self.assertIn("止盈 1 105.5 → 107.0", sent[-1][1])
-            self.assertIn("止盈 2 112.0 → 116.0", sent[-1][1])
+            self.assertIn("止盈 1 105.50 → 107.00", sent[-1][1])
+            self.assertIn("止盈 2 112.00 → 116.00", sent[-1][1])
             self.assertIn("理由：", sent[-1][1])
 
             # bar 34: 无效修改不推送
@@ -120,7 +120,7 @@ class FeishuNotificationTests(unittest.TestCase):
             self._run_bar_and_notify(eng, df, 35, sent)
             self.assertEqual(len(sent), 5)
             self.assertIn("【模拟半仓止盈提醒】", sent[-1][1])
-            self.assertIn("TP1 平半仓：107.0", sent[-1][1])
+            self.assertIn("TP1 平半仓：107.00", sent[-1][1])
 
             # bar 36: TP2 全平止盈
             self._run_bar_and_notify(eng, df, 36, sent)

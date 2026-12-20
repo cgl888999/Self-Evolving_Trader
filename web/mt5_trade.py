@@ -817,45 +817,61 @@ def magic_for(symbol, interval):
 
 # ---------------------------------------------------------------- 校验规则
 
-def _check_entry(kind, side, entry, bid, ask, min_dist):
+def _price_text(value, digits):
+    """按品种 digits 显示价格（报错/提示文字用）；非法 digits 回退 2 位。"""
+    try:
+        d = max(0, min(8, int(digits)))
+    except (TypeError, ValueError):
+        d = 2
+    try:
+        return f"{float(value):.{d}f}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _check_entry(kind, side, entry, bid, ask, min_dist, digits=2):
     """挂单入场价相对现价的方向与最小距离（stops_level）。"""
     eps = 1e-9
+    e_txt, bid_txt, ask_txt = _price_text(entry, digits), _price_text(bid, digits), _price_text(ask, digits)
     if kind == "stop":
         if side == "buy" and entry < ask + min_dist - eps:
             raise RuntimeError(
-                f"买入突破单入场价 {entry:g} 需高于现价卖价 {ask:g} 至少 {min_dist:g}（stops_level）")
+                f"买入突破单入场价 {e_txt} 需高于现价卖价 {ask_txt} 至少 {min_dist:g}（stops_level）")
         if side == "sell" and entry > bid - min_dist + eps:
             raise RuntimeError(
-                f"卖出突破单入场价 {entry:g} 需低于现价买价 {bid:g} 至少 {min_dist:g}（stops_level）")
+                f"卖出突破单入场价 {e_txt} 需低于现价买价 {bid_txt} 至少 {min_dist:g}（stops_level）")
     else:
         if side == "buy" and entry > ask - min_dist + eps:
             raise RuntimeError(
-                f"买入限价单入场价 {entry:g} 需低于现价卖价 {ask:g} 至少 {min_dist:g}（stops_level）")
+                f"买入限价单入场价 {e_txt} 需低于现价卖价 {ask_txt} 至少 {min_dist:g}（stops_level）")
         if side == "sell" and entry < bid + min_dist - eps:
             raise RuntimeError(
-                f"卖出限价单入场价 {entry:g} 需高于现价买价 {bid:g} 至少 {min_dist:g}（stops_level）")
+                f"卖出限价单入场价 {e_txt} 需高于现价买价 {bid_txt} 至少 {min_dist:g}（stops_level）")
 
 
-def _check_stops(side, ref_price, sl, tp, min_dist, context, *, check_sl=True, check_tp=True):
+def _check_stops(side, ref_price, sl, tp, min_dist, context, digits=2, *, check_sl=True, check_tp=True):
     """止损/止盈方向与距参考价的最小距离（stops_level * point）。"""
     eps = 1e-9
+    ref_txt = _price_text(ref_price, digits)
     if check_sl and sl:
+        sl_txt = _price_text(sl, digits)
         if side == "buy" and sl >= ref_price:
-            raise RuntimeError(f"{context}买入单止损 {sl:g} 必须低于参考价 {ref_price:g}")
+            raise RuntimeError(f"{context}买入单止损 {sl_txt} 必须低于参考价 {ref_txt}")
         if side == "sell" and sl <= ref_price:
-            raise RuntimeError(f"{context}卖出单止损 {sl:g} 必须高于参考价 {ref_price:g}")
+            raise RuntimeError(f"{context}卖出单止损 {sl_txt} 必须高于参考价 {ref_txt}")
         if min_dist > 0 and abs(ref_price - sl) < min_dist - eps:
             raise RuntimeError(
-                f"{context}止损 {sl:g} 距参考价 {ref_price:g} 仅 {abs(ref_price - sl):g}，"
+                f"{context}止损 {sl_txt} 距参考价 {ref_txt} 仅 {abs(ref_price - sl):g}，"
                 f"小于 stops_level 要求的 {min_dist:g}")
     if check_tp and tp:
+        tp_txt = _price_text(tp, digits)
         if side == "buy" and tp <= ref_price:
-            raise RuntimeError(f"{context}买入单止盈 {tp:g} 必须高于参考价 {ref_price:g}")
+            raise RuntimeError(f"{context}买入单止盈 {tp_txt} 必须高于参考价 {ref_txt}")
         if side == "sell" and tp >= ref_price:
-            raise RuntimeError(f"{context}卖出单止盈 {tp:g} 必须低于参考价 {ref_price:g}")
+            raise RuntimeError(f"{context}卖出单止盈 {tp_txt} 必须低于参考价 {ref_txt}")
         if min_dist > 0 and abs(tp - ref_price) < min_dist - eps:
             raise RuntimeError(
-                f"{context}止盈 {tp:g} 距参考价 {ref_price:g} 仅 {abs(tp - ref_price):g}，"
+                f"{context}止盈 {tp_txt} 距参考价 {ref_txt} 仅 {abs(tp - ref_price):g}，"
                 f"小于 stops_level 要求的 {min_dist:g}")
 
 
@@ -912,9 +928,9 @@ def fit_stops(side, ref_price, sl, tp, min_dist, digits):
     new_tp = _fit_stop_price(tp, ref, not buy, min_dist, digits)
     notes = []
     if new_sl != sl:
-        notes.append(f"止损 {sl:g}→{new_sl:g}")
+        notes.append(f"止损 {_price_text(sl, digits)}→{_price_text(new_sl, digits)}")
     if new_tp != tp:
-        notes.append(f"止盈 {tp:g}→{new_tp:g}")
+        notes.append(f"止盈 {_price_text(tp, digits)}→{_price_text(new_tp, digits)}")
     if notes and min_dist > 0:
         notes.append(f"按券商 stops_level 最小距离 {min_dist:g}")
     return new_sl, new_tp, notes
@@ -1213,7 +1229,8 @@ def pending_entry_ready(symbol, kind, side, entry):
             mt5 = terminal()
             info = _require_symbol(mt5, symbol)
             bid, ask = _tick(mt5, symbol)
-            _check_entry(kind, side, entry, bid, ask, _min_stop_distance(info))
+            _check_entry(kind, side, entry, bid, ask, _min_stop_distance(info),
+                         _int_field(info, "digits"))
         return True, ""
     except Exception as exc:
         return False, str(exc)
@@ -1242,8 +1259,9 @@ def place_pending(symbol, kind, side, entry, sl, tp, volume, comment, magic):
             tp = float(tp or 0)
             vol = _norm_volume(info, volume)
             min_dist = _min_stop_distance(info)
-            _check_entry(kind, side, entry, bid, ask, min_dist)
-            _check_stops(side, entry, sl, tp, min_dist, "挂单")
+            digits = _int_field(info, "digits")
+            _check_entry(kind, side, entry, bid, ask, min_dist, digits)
+            _check_stops(side, entry, sl, tp, min_dist, "挂单", digits)
             _ensure_no_duplicate(mt5, magic, symbol)
             request = {
                 "action": _const(mt5, "TRADE_ACTION_PENDING", 5),
@@ -1283,7 +1301,7 @@ def open_market(symbol, side, volume, sl, tp, comment, magic):
             tp = float(tp or 0)
             ref = ask if side == "buy" else bid
             min_dist = _min_stop_distance(info)
-            _check_stops(side, ref, sl, tp, min_dist, "市价单")
+            _check_stops(side, ref, sl, tp, min_dist, "市价单", _int_field(info, "digits"))
             _ensure_no_duplicate(mt5, magic, symbol)
             order_type = _const(mt5, "ORDER_TYPE_BUY", 0) if side == "buy" else _const(mt5, "ORDER_TYPE_SELL", 1)
             request = {
@@ -1333,12 +1351,13 @@ def modify_order(ticket, entry=None, sl=None, tp=None):
                 new_tp = _float_field(order, "tp") if tp is None else float(tp or 0)
                 bid, ask = _tick(mt5, symbol)
                 min_dist = _min_stop_distance(info)
+                digits = _int_field(info, "digits")
                 if entry is not None:
-                    _check_entry(kind, side, new_price, bid, ask, min_dist)
+                    _check_entry(kind, side, new_price, bid, ask, min_dist, digits)
                     # 入场价变了，原有止损止盈也要按新入场价重新校验
-                    _check_stops(side, new_price, new_sl, new_tp, min_dist, "挂单")
+                    _check_stops(side, new_price, new_sl, new_tp, min_dist, "挂单", digits)
                 else:
-                    _check_stops(side, new_price, new_sl, new_tp, min_dist, "挂单",
+                    _check_stops(side, new_price, new_sl, new_tp, min_dist, "挂单", digits,
                                  check_sl=sl is not None, check_tp=tp is not None)
                 magic = _int_field(order, "magic", 0)
                 request = {
@@ -1370,7 +1389,7 @@ def modify_order(ticket, entry=None, sl=None, tp=None):
             bid, ask = _tick(mt5, symbol)
             ref = bid if side == "buy" else ask
             min_dist = _min_stop_distance(info)
-            _check_stops(side, ref, new_sl, new_tp, min_dist, "持仓",
+            _check_stops(side, ref, new_sl, new_tp, min_dist, "持仓", _int_field(info, "digits"),
                          check_sl=sl is not None, check_tp=tp is not None)
             magic = _int_field(position, "magic", 0)
             request = {

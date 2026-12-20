@@ -22,6 +22,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 import pandas as pd
 
 from sim import config as C, data as D, cards as CARDS, labels as LAB
+from sim import prompt as P
 from sim import llm as LLM
 from web import orderflow as OF
 from sim import engine as ENG
@@ -64,19 +65,19 @@ def _format_feishu_order(symbol: str, interval: str, order, reason: str,
     if reverse_exit:
         updated = previous_order is not None and previous_order.side == order.side
         title = "【模拟反向平仓挂单更新】" if updated else "【模拟反向平仓挂单】"
-        px_info = (f"{previous_order.entry} → {order.entry}"
-                   if updated and previous_order.entry != order.entry else f"{order.entry}")
+        px_info = (f"{P.fmt_price(previous_order.entry)} → {P.fmt_price(order.entry)}"
+                   if updated and previous_order.entry != order.entry else P.fmt_price(order.entry))
         text = (f"{title}{symbol} · {interval} · 反向{side}{kind}\n"
                 f"平仓触发价：{px_info}（触发仅平仓，不反手开仓）")
     else:
         updated = previous_order is not None and previous_order.side == order.side
         title = "【模拟挂单更新】" if updated else "【模拟挂单信号】"
         text = (f"{title}{symbol} · {interval} · {side}{kind}\n"
-                f"入场：{order.entry} | 止损：{order.sl}\n"
-                f"止盈 1：{order.tp1} | 止盈 2：{order.tp2}")
+                f"入场：{P.fmt_price(order.entry)} | 止损：{P.fmt_price(order.sl)}\n"
+                f"止盈 1：{P.fmt_price(order.tp1)} | 止盈 2：{P.fmt_price(order.tp2)}")
         if updated:
             diffs = [
-                f"{label} {getattr(previous_order, f)} → {getattr(order, f)}"
+                f"{label} {P.fmt_price(getattr(previous_order, f))} → {P.fmt_price(getattr(order, f))}"
                 for f, label in (("entry", "入场"), ("sl", "止损"), ("tp1", "止盈 1"), ("tp2", "止盈 2"))
                 if getattr(previous_order, f) != getattr(order, f)
             ]
@@ -98,8 +99,8 @@ def _format_feishu_fill(symbol: str, interval: str, position, order_kind: str = 
     side = "多单" if position.side == "buy" else "空单"
     kind = "（突破单）" if order_kind == "stop" else ("（限价单）" if order_kind == "limit" else "")
     return (f"【模拟挂单成交】{symbol} · {interval} · {side}{kind}\n"
-            f"成交入场：{position.entry} | 止损：{position.sl}\n"
-            f"止盈 1：{position.tp1} | 止盈 2：{position.tp2}")
+            f"成交入场：{P.fmt_price(position.entry)} | 止损：{P.fmt_price(position.sl)}\n"
+            f"止盈 1：{P.fmt_price(position.tp1)} | 止盈 2：{P.fmt_price(position.tp2)}")
 
 
 def _send_feishu_fill(url: str, symbol: str, interval: str, position, order_kind: str = ""):
@@ -109,15 +110,15 @@ def _send_feishu_fill(url: str, symbol: str, interval: str, position, order_kind
 def _format_feishu_modify(symbol: str, interval: str, previous_position, position, reason: str = "") -> str:
     side = "多单" if position.side == "buy" else "空单"
     diffs = [
-        f"{label} {getattr(previous_position, f)} → {getattr(position, f)}"
+        f"{label} {P.fmt_price(getattr(previous_position, f))} → {P.fmt_price(getattr(position, f))}"
         for f, label in (("sl", "止损"), ("tp1", "止盈 1"), ("tp2", "止盈 2"))
         if getattr(previous_position, f) != getattr(position, f)
     ]
-    tp1_note = f"{position.tp1}（已平半仓）" if position.half_closed else f"{position.tp1}"
+    tp1_note = f"{P.fmt_price(position.tp1)}（已平半仓）" if position.half_closed else P.fmt_price(position.tp1)
     text = (f"【模拟修改止盈止损】{symbol} · {interval} · {side}\n"
-            f"入场：{position.entry}\n"
+            f"入场：{P.fmt_price(position.entry)}\n"
             f"变更：{'；'.join(diffs)}\n"
-            f"当前：止损 {position.sl} | 止盈 1：{tp1_note} | 止盈 2：{position.tp2}")
+            f"当前：止损 {P.fmt_price(position.sl)} | 止盈 1：{tp1_note} | 止盈 2：{P.fmt_price(position.tp2)}")
     if reason:
         text += f"\n理由：{reason[:1000]}"
     return text
@@ -132,13 +133,13 @@ def _format_feishu_exit(symbol: str, interval: str, position, outcome: str,
     side = "多单" if position.side == "buy" else "空单"
     if half_exit:
         return (f"【模拟半仓止盈提醒】{symbol} · {interval} · {side}\n"
-                f"TP1 平半仓：{position.tp1} | 入场：{position.entry}\n"
-                f"剩余半仓：止损 {position.sl} | TP2 {position.tp2}")
+                f"TP1 平半仓：{P.fmt_price(position.tp1)} | 入场：{P.fmt_price(position.entry)}\n"
+                f"剩余半仓：止损 {P.fmt_price(position.sl)} | TP2 {P.fmt_price(position.tp2)}")
     r_text = f"{net_R:+.2f}R" if net_R is not None else "—"
     half_note = "（含 TP1 已平半仓）" if position.half_closed else ""
-    px_text = f"{exit_px}" if exit_px is not None else "—"
+    px_text = P.fmt_price(exit_px) if exit_px is not None else "—"
     return (f"【模拟平仓提醒】{symbol} · {interval} · {side} · {outcome}\n"
-            f"入场：{position.entry} | 平仓：{px_text}\n"
+            f"入场：{P.fmt_price(position.entry)} | 平仓：{px_text}\n"
             f"净盈亏：{r_text}{half_note}")
 
 
@@ -291,6 +292,7 @@ class LiveEngine:
         self.interval = interval
         self.high_interval = C.TF_PAIR[interval] if instance_id else C.set_timeframe(interval)
         self.tf_sec = C.TF_SECONDS[interval]
+        self._digits_cache = {}                 # (source, symbol) -> 报价小数位（MT5 digits）
         self.lock = threading.RLock()
         self.m15: pd.DataFrame | None = None
         self.h1: pd.DataFrame | None = None
@@ -373,6 +375,7 @@ class LiveEngine:
         # 换账户后旧账户的 ticket 在新账户里没有意义，不能再拿去撤单（可能撞上别人的单号）。
         # 旧账户的挂单/持仓已在切换前由 flush_all_trades 收尾。
         _bridge_reset(self, cancel=False)
+        self.__dict__.setdefault("_digits_cache", {}).clear()   # 换账户后品种规格可能不同
         with self.lock:
             self.m15 = self.h1 = self.forming = self.forming_h1 = self.price = None
             self.ai = None
@@ -393,9 +396,64 @@ class LiveEngine:
             pending.replace(self._pending_file())
             self._load_pending()
 
-    def _activate_context(self):
-        # 只影响当前线程：多市场并行时各线程各用各的周期与 H1 钩子
+    def _spec_digits(self, source, symbol):
+        """MT5 品种 digits（按 (source, symbol) 缓存）；非 MT5 或取不到返回 None。
+
+        注意：MT5 取规格会进 mt5_trade 的锁，不要在持有 self.lock 时调用
+        （账户切换回调在 mt5_trade 持锁时可能反过来等 self.lock）。
+        """
+        cache = self.__dict__.setdefault("_digits_cache", {})
+        key = (source, symbol)
+        if key in cache:
+            return cache[key]
+        if source == "mt5" and symbol:
+            try:
+                from . import mt5_trade as trade
+                spec = trade.symbol_spec(symbol) or {}
+                d = spec.get("digits")
+                if isinstance(d, int) and not isinstance(d, bool) and 0 <= d <= 8:
+                    cache[key] = d
+                    return d
+            except Exception:
+                pass
+        return None
+
+    def _price_digits(self, source=None, symbol=None) -> int:
+        """当前品种的报价小数位：优先用已缓存的 MT5 digits，否则从最近行情推断。
+
+        不访问终端（可以在持有 self.lock 时调用）；需要现查 MT5 规格时用
+        _resolve_price_digits()。
+        """
+        src = getattr(self, "source", "") if source is None else source
+        sym = getattr(self, "symbol", "") if symbol is None else symbol
+        cache = self.__dict__.setdefault("_digits_cache", {})
+        d = cache.get((src, sym))
+        if isinstance(d, int) and not isinstance(d, bool):
+            return d
+        if src == getattr(self, "source", "") and sym == getattr(self, "symbol", ""):
+            df = getattr(self, "m15", None)
+            if df is not None and len(df):
+                # 只用真实成交价列推断；ema20 是计算值，小数位不代表品种精度
+                cols = [c for c in ("open", "high", "low", "close") if c in df.columns]
+                if cols:
+                    values = df[cols].tail(100).to_numpy().ravel().tolist()
+                    return P.infer_price_digits(values)
+        return C.PRICE_DIGITS
+
+    def _resolve_price_digits(self, source=None, symbol=None) -> int:
+        """查询并缓存品种精度（MT5 取 symbol_info.digits）。会访问终端，
+        只能在未持有 self.lock 的线程里调用。"""
+        src = getattr(self, "source", "") if source is None else source
+        sym = getattr(self, "symbol", "") if symbol is None else symbol
+        self._spec_digits(src, sym)
+        return self._price_digits(src, sym)
+
+    def _activate_context(self, *, digits=None):
+        # 只影响当前线程：多市场并行时各线程各用各的周期、报价精度与 H1 钩子
         self.high_interval = C.set_timeframe(self.interval)
+        if digits is None:
+            digits = self._resolve_price_digits()
+        C.set_price_digits(digits)
         D.set_h1_provider(self._h1_provider)
         # 记录进步骤里的"现在几点"必须和 K 线同一个时基：MT5 的 bar 时间是服务器时间，
         # 直接用本机 epoch 会让时间线里"成交 @09:04"和"挂单 @11:00"对不上。
@@ -410,12 +468,14 @@ class LiveEngine:
         return int(time.time() + getattr(self, "_epoch_shift", 0.0))
 
     def start(self):
+        # 报价精度要在拿 self.lock 之前查好（MT5 取 digits 会进 mt5_trade 锁）
+        digits = self._resolve_price_digits()
         with self.lock:
             if self.started or self._stop_event.is_set():
                 return
             self.started = True
             if self.instance_id == 'default':
-                self._activate_context()
+                self._activate_context(digits=digits)
             for name, target in [('live-poll', self._poll_loop), ('market-snapshots', self._capture_loop),
                                  ('live-ai', self._worker_loop)]:
                 thread = threading.Thread(target=target, name=f'{name}-{self.instance_id}', daemon=True)
@@ -587,6 +647,8 @@ class LiveEngine:
                     key = self.source, self.symbol, self.interval, self.orderflow_on, self.heat_ai_on
                     frame, price, heat = self.m15, self.price, self.heat
                 source, symbol, interval, flow_on, heat_on = key
+                # 快照/订单流文本里的价位要按当前品种精度显示（本线程独立的报价精度）
+                C.set_price_digits(self._price_digits(source, symbol))
                 if key != active:
                     if stream is not None:
                         stream.stop()
@@ -1420,6 +1482,11 @@ class LiveEngine:
                 self._context_lock.release()
             return
         try:
+            # 新市场的 MT5 规格要在拿 self.lock 之前查好（锁内的 _activate_context 会用到）
+            pending = self.switch_req
+            pending_digits = None
+            if pending:
+                pending_digits = self._resolve_price_digits(pending.get("source"), pending.get("symbol"))
             if has_context:
                 self._activate_context()
             with self.lock:
@@ -1440,7 +1507,7 @@ class LiveEngine:
                 _bridge_reset(self, cancel=True)   # 换市场：撤掉旧市场的挂单，别留在券商那边
                 old_heat = self.heat
                 self.source, self.symbol, self.interval = req["source"], req["symbol"], req["interval"]
-                self._activate_context()
+                self._activate_context(digits=pending_digits)
                 self.tf_sec = C.TF_SECONDS[self.interval]
                 self.m15 = self.h1 = self.forming = self.forming_h1 = self.price = None
                 self.ai = None
@@ -1577,15 +1644,19 @@ class LiveEngine:
         return self.paused
 
     def state(self) -> dict:
+        # 先算报价精度再拿 self.lock：MT5 取 digits 要进 mt5_trade 锁，锁序不能反。
+        digits = self._price_digits()
         with self.lock:
             req = self.switch_req
             if req is not None and (req["source"], req["symbol"], req["interval"]) != (self.source, self.symbol, self.interval):
                 return {"booting": True, "source": req["source"], "symbol": req["symbol"],
-                        "interval": req["interval"], "error": "正在切换市场…",
+                        "interval": req["interval"], "digits": digits,
+                        "error": "正在切换市场…",
                         "connectivity_failed": False}
             if self.m15 is None:
                 return {"booting": True, "source": self.source, "symbol": self.symbol,
-                        "interval": self.interval, "error": self.error,
+                        "interval": self.interval, "digits": digits,
+                        "error": self.error,
                         "connectivity_failed": self.connectivity_failed}
             r = self.runner
             plan = r.plan if r else None
@@ -1594,6 +1665,7 @@ class LiveEngine:
                 r.ep.steps if r and r.ep else [],
                 r.episode_id if r else "",
                 active_pos=st.position if (st and r and not r.done) else None,
+                digits=digits,
             )
             if r and not r.ep and r.skip_events:
                 steps = [_compact(s, r.episode_id) for s in r.skip_events]
@@ -1633,6 +1705,7 @@ class LiveEngine:
             return {
                 "stream_timeouts": timeouts,
                 "symbol": self.symbol, "interval": self.interval, "high_interval": self.high_interval,
+                "digits": digits,
                 "source": self.source, "presets": _presets(self.source), "intervals": list(C.TF_PAIR.keys()),
                 "price": self.price, "atr_mult": C.ATR_MULT,
                 "atr": (float(self.m15["atr"].iloc[-1])
@@ -1692,6 +1765,7 @@ class LiveEngine:
         return None, dataclasses.asdict(st.pending), False
 
     def bars(self) -> dict:
+        digits = self._price_digits()
         with self.lock:
             if self.m15 is None:
                 return {"booting": True}
@@ -1708,7 +1782,7 @@ class LiveEngine:
             def pack(df):
                 buys = df["taker_buy_volume"] if "taker_buy_volume" in df.columns else [None] * len(df)
                 return [{"time": int(t), "open": o, "high": hi, "low": lo, "close": c,
-                         "ema20": None if pd.isna(e) else round(float(e), 3),
+                         "ema20": None if pd.isna(e) else round(float(e), digits),
                          "vol": 0.0 if pd.isna(v) else float(v),
                          "delta": _delta_of(v, b)}
                         for t, o, hi, lo, c, e, v, b in zip(df["time"], df["open"], df["high"],
@@ -1719,7 +1793,7 @@ class LiveEngine:
             if forming is not None and "delta" not in forming:
                 forming["delta"] = _delta_of(forming.get("tick_volume"), forming.get("taker_buy_volume"))
             return {"market": [self.source, self.symbol, self.interval], "m15": pack(m), "h1": pack(h),
-                    "forming": forming, "forming_h1": self.forming_h1}
+                    "digits": digits, "forming": forming, "forming_h1": self.forming_h1}
 
     def heat_payload(self, since: int = 0) -> dict:
         """页面画挂单热力图和成交量分布用。只给图上能看到的那段时间。"""
@@ -1749,7 +1823,7 @@ def _pos(p, price, risk) -> dict:
     return d
 
 
-def _tp1_step(pos: dict, eid: str, fallback_t, *, offline: bool = False) -> dict | None:
+def _tp1_step(pos: dict, eid: str, fallback_t, *, offline: bool = False, digits=None) -> dict | None:
     """构造 TP1 平半仓的前端展示步（供主图标记与时间线复用）。"""
     tp1 = pos.get("tp1")
     tp2 = pos.get("tp2")
@@ -1762,20 +1836,21 @@ def _tp1_step(pos: dict, eid: str, fallback_t, *, offline: bool = False) -> dict
     sl = pos.get("sl")
     settled_at = pos.get("tp1_settled_at")
     r_txt = f"（已锁 +{realized:.2f}R）" if realized > 0 else ""
-    sl_txt = f"{float(sl):g}" if sl else "原止损"
-    tp2_txt = f"{float(tp2):g}" if tp2 else "—"
+    sl_txt = P.fmt_price(float(sl), digits) if sl else "原止损"
+    tp2_txt = P.fmt_price(float(tp2), digits) if tp2 else "—"
     return {
         "kind": "decision", "action": "tp1_partial", "side": pos.get("side"),
         "manual": False, "applied": True, "reverse_exit": False, "offline": offline,
         "intrabar": bool(settled_at), "settled_at": settled_at,
         "entry": None, "sl": sl, "tp1": tp1, "tp2": tp2, "realized_R": realized,
         "cycle": None,
-        "reason": f"触及 TP1 {float(tp1):g} 自动平半仓{r_txt}，剩半仓保留原止损 {sl_txt} 持有至 TP2 {tp2_txt}。",
+        "reason": f"触及 TP1 {P.fmt_price(float(tp1), digits)} 自动平半仓{r_txt}，"
+                  f"剩半仓保留原止损 {sl_txt} 持有至 TP2 {tp2_txt}。",
         "t": t, "ep": eid, "filled_at": None, "exit": tp1, "outcome": "TP1平半仓",
     }
 
 
-def _compact_steps(raw_steps: list, eid: str, *, active_pos=None) -> list[dict]:
+def _compact_steps(raw_steps: list, eid: str, *, active_pos=None, digits=None) -> list[dict]:
     """压缩步列表，并在首次进入 TP1 半仓状态的位置补出 TP1 平半仓展示步。"""
     out: list[dict] = []
     tp1_emitted = False
@@ -1790,7 +1865,7 @@ def _compact_steps(raw_steps: list, eid: str, *, active_pos=None) -> list[dict]:
         act = dec.get("action")
         half_now = bool(pos.get("half_closed") or ex.get("half_closed"))
         if half_now and not tp1_emitted:
-            tp1_item = _tp1_step(pos, eid, s.get("t"), offline=bool(ex.get("offline", False)))
+            tp1_item = _tp1_step(pos, eid, s.get("t"), offline=bool(ex.get("offline", False)), digits=digits)
             if tp1_item is not None:
                 tp1_emitted = True
                 if act == "filled":
@@ -1800,7 +1875,8 @@ def _compact_steps(raw_steps: list, eid: str, *, active_pos=None) -> list[dict]:
                 out.append(tp1_item)
         out.append(comp)
     if not tp1_emitted and active_pos is not None and getattr(active_pos, "half_closed", False):
-        tp1_item = _tp1_step(dataclasses.asdict(active_pos), eid, getattr(active_pos, "tp1_t", None))
+        tp1_item = _tp1_step(dataclasses.asdict(active_pos), eid, getattr(active_pos, "tp1_t", None),
+                             digits=digits)
         if tp1_item is not None:
             out.append(tp1_item)
     return out

@@ -6,6 +6,8 @@ import math
 import numpy as np
 import pandas as pd
 
+from sim.prompt import fmt_price_signed
+
 
 _PERIODS = {'1m': 60, '3m': 180, '5m': 300, '15m': 900, '30m': 1800,
             '1h': 3600, '2h': 7200, '4h': 14400, '6h': 21600, '8h': 28800,
@@ -90,7 +92,7 @@ def features(df: pd.DataFrame, interval: str) -> dict:
     summaries = []
     for name, w in windows.items():
         imbalance = f"{w['imbalance']:+.1%}" if w['imbalance'] is not None else '无成交'
-        summaries.append(f"{name} Δ{w['delta']:+.5g}({imbalance}) 价变{w['price_change']:+.5g}")
+        summaries.append(f"{name} Δ{w['delta']:+.5g}({imbalance}) 价变{fmt_price_signed(w['price_change'])}")
         if w['efficiency'] is not None:
             summaries[-1] += f" 价变/|Δ|={w['efficiency']:+.3g}"
         if w['trade_count'] is not None:

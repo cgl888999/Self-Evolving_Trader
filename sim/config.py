@@ -37,13 +37,28 @@ import threading as _threading
 
 _tf_local = _threading.local()
 _TF_DEFAULTS = {"BASE_TF_SEC": 900, "HIGH_TF_SEC": 3600,
-                "BASE_TF_LABEL": "M15", "HIGH_TF_LABEL": "H1"}
+                "BASE_TF_LABEL": "M15", "HIGH_TF_LABEL": "H1",
+                "PRICE_DIGITS": 2}
 
 
 def __getattr__(name):
     if name in _TF_DEFAULTS:
         return getattr(_tf_local, name, _TF_DEFAULTS[name])
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def set_price_digits(digits):
+    """设置当前线程的报价小数位（MT5 symbol_info.digits）。
+
+    和周期一样必须线程内独立：多市场并行时 EURUSD(digits=5) 与 XAUUSD(digits=2)
+    各用各的精度。None/非法值回退默认 2。返回实际生效的位数。
+    """
+    try:
+        d = int(digits)
+    except (TypeError, ValueError):
+        d = _TF_DEFAULTS["PRICE_DIGITS"]
+    _tf_local.PRICE_DIGITS = max(0, min(8, d))
+    return _tf_local.PRICE_DIGITS
 
 # 当前周期 -> 自动配的大周期（币安 interval 名）
 TF_PAIR = {

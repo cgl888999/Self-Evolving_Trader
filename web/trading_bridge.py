@@ -270,7 +270,9 @@ class TradingBridge:
         price = float(getattr(e, "price", 0) or 0)
         entry = float(order.entry or 0)
         if price > 0 and entry > 0 and abs(entry - price) / price > 0.25:
-            self._say(f"挂单价 {entry:g} 与现价 {price:g} 相差过大，判定为异常，已跳过并撤销该挂单")
+            digits = (mt5_trade.symbol_spec(getattr(e, "symbol", "")) or {}).get("digits", 2)
+            self._say(f"挂单价 {mt5_trade._price_text(entry, digits)} 与现价 "
+                      f"{mt5_trade._price_text(price, digits)} 相差过大，判定为异常，已跳过并撤销该挂单")
             self._drop_sim_pending({"retcode": 10015, "error": "价格偏离现价过大"})
             return
         if order.side != ("buy" if float(order.sl) < float(order.entry) else "sell"):

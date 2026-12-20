@@ -11,6 +11,7 @@ import httpx
 
 from microstructure import options as opt
 from microstructure.symbols import resolve
+from sim.prompt import fmt_price
 
 BASE = 'https://fapi.binance.com'
 EOPT = 'https://eapi.binance.com'
@@ -124,10 +125,12 @@ def _text(data):
         parts.insert(0, f"币安永续 {f['symbol']} {data['period']}")
     for term in data['options']['expiries']:
         items = []
-        for key, label, fmt in [('call_wall', '看涨OI峰', 'g'), ('put_wall', '看跌OI峰', 'g'),
-                                ('max_pain', 'MaxPain', 'g'), ('pcr_oi', '持仓PCR', '.2f'),
-                                ('atm_iv', 'ATM IV', '.1%'), ('rr25', 'RR25(看涨减看跌)', '+.1%'),
-                                ('gamma_peak_strike', '无方向Gamma×OI峰', 'g')]:
+        for key, label in (('call_wall', '看涨OI峰'), ('put_wall', '看跌OI峰'), ('max_pain', 'MaxPain'),
+                           ('gamma_peak_strike', '无方向Gamma×OI峰')):
+            if term[key] is not None:
+                items.append(f'{label} {fmt_price(term[key])}')
+        for key, label, fmt in [('pcr_oi', '持仓PCR', '.2f'),
+                                ('atm_iv', 'ATM IV', '.1%'), ('rr25', 'RR25(看涨减看跌)', '+.1%')]:
             if term[key] is not None:
                 items.append(f'{label} {term[key]:{fmt}}')
         if term.get('call_oi_change') is not None and term.get('put_oi_change') is not None:

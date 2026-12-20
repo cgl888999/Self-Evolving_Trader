@@ -1,6 +1,8 @@
 """Shared volume profiles; no network access. Prices are binned in [low, high)."""
 import math
 
+from sim.prompt import fmt_price
+
 VP_HOURS = 72
 VP_MAX_ROWS = 120
 HVN_MIN_RATIO = 1.5
@@ -136,8 +138,9 @@ def dynamic_profile(bars, price, atr, step=None, seconds=60) -> dict:
                location=location, poc_migration=poc, value_area_shift=shift, event=event)
     distances = '/'.join(str(out[f'distance_{k}_atr']) for k in keys) if atr else '不可用'
     out['text'] = (f"VP估算({n}×{seconds}s已收盘K线，量沿高低价均摊)：POC/VAH/VAL "
-                   f"{out['poc']:g}/{out['vah']:g}/{out['val']:g}，现价减各位(ATR) {distances}；"
-                   f"环比POC {poc}，价值区 {shift}；末两收盘对冻结区[{lo:g},{hi:g}]：{event}")
+                   f"{fmt_price(out['poc'])}/{fmt_price(out['vah'])}/{fmt_price(out['val'])}，"
+                   f"现价减各位(ATR) {distances}；"
+                   f"环比POC {poc}，价值区 {shift}；末两收盘对冻结区[{fmt_price(lo)},{fmt_price(hi)}]：{event}")
     return out
 
 

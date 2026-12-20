@@ -227,9 +227,9 @@ class AIDecider:
                     break
                 width_pts = upper - lower
                 extra_user = (extra_user +
-                    f"\n\n【重画区间】你上次给的区间只有 {width_pts:.2f} 点宽"
-                    f"（阻力 {upper:.2f} - 支撑 {lower:.2f}），太窄。规则要求支撑与阻力的距离"
-                    f"至少 {min_width:.2f} 点（={C.MIN_TP1_ATR} 个 ATR，当前 ATR≈{atr:.2f}），"
+                    f"\n\n【重画区间】你上次给的区间只有 {P.fmt_price(width_pts)} 点宽"
+                    f"（阻力 {P.fmt_price(upper)} - 支撑 {P.fmt_price(lower)}），太窄。规则要求支撑与阻力的距离"
+                    f"至少 {P.fmt_price(min_width)} 点（={C.MIN_TP1_ATR} 个 ATR，当前 ATR≈{P.fmt_price(atr)}），"
                     f"否则 TP1 放到对侧也到不了最小盈利。请重新给出更宽的支撑阻力；"
                     f"若这段确实没有足够宽的结构，就判为铁丝网、给 skip 跳过。只输出 JSON。")
                 d2, raw2 = self._ask_json(system, extra_user, self.mtp, "plan")
@@ -245,8 +245,8 @@ class AIDecider:
             if skip == 0 and (upper - lower) < min_width:
                 skip = C.SKIP_MIN
                 d = dict(d)
-                d["reason"] = (f"区间仅 {upper - lower:.2f} 点宽，"
-                               f"不足 {min_width:.2f} 点({C.MIN_TP1_ATR} ATR)，按铁丝网跳过")
+                d["reason"] = (f"区间仅 {P.fmt_price(upper - lower)} 点宽，"
+                               f"不足 {P.fmt_price(min_width)} 点({C.MIN_TP1_ATR} ATR)，按铁丝网跳过")
 
         self.last_cycle = cycle
         self._end_turn()
@@ -300,9 +300,9 @@ class AIDecider:
                 if tp1_pts >= min_tp1_pts:
                     break
                 extra_user = (extra_user +
-                    f"\n\n【重挑 TP1】你上次给的 TP1={tp1}，离入场只有 {tp1_pts:.2f} 点，"
-                    f"不够。规则要求 TP1 距入场至少 {min_tp1_pts:.2f} 点"
-                    f"（={C.MIN_TP1_ATR} 个 ATR，当前 ATR≈{atr:.2f}）。"
+                    f"\n\n【重挑 TP1】你上次给的 TP1={P.fmt_price(tp1)}，离入场只有 {P.fmt_price(tp1_pts)} 点，"
+                    f"不够。规则要求 TP1 距入场至少 {P.fmt_price(min_tp1_pts)} 点"
+                    f"（={C.MIN_TP1_ATR} 个 ATR，当前 ATR≈{P.fmt_price(atr)}）。"
                     f"请把 TP1 放到更远的结构目标重做这次决策，其它字段照常，只输出 JSON。")
                 d2, raw2 = self._ask_json(system, extra_user, self.mtd, phase)
                 if d2 is None:

@@ -37,8 +37,9 @@ def save_episode(ep: Episode, extra_meta: dict | None = None) -> Path:
     """写 episodes/ep_XXXX.json，返回路径。"""
     ensure_dirs()
     d = _episode_to_dict(ep)
-    if extra_meta:
-        d["meta"] = extra_meta
+    meta = dict(extra_meta or {})
+    meta.setdefault("digits", C.PRICE_DIGITS)   # 复盘页按这个精度显示价格
+    d["meta"] = meta
     path = C.EPISODES_DIR / f"{ep.episode_id}.json"
     path.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
     append_csv(ep, extra_meta)
@@ -59,9 +60,9 @@ def append_csv(ep: Episode, extra_meta: dict | None = None):
         "real_time_readable": dt.datetime.fromtimestamp(
             ep.real_time_start, tz=dt.timezone.utc).strftime("%Y-%m-%d %H:%M") if ep.real_time_start else "",
         "cycle": ep.cycle,
-        "upper": round(ep.upper, 3),
-        "lower": round(ep.lower, 3),
-        "atr": round(ep.atr, 3),
+        "upper": round(ep.upper, C.PRICE_DIGITS),
+        "lower": round(ep.lower, C.PRICE_DIGITS),
+        "atr": round(ep.atr, max(3, C.PRICE_DIGITS)),
         "outcome": ep.outcome,
         "result_R": "" if ep.result_R is None else round(ep.result_R, 4),
         "n_steps": len(ep.steps),

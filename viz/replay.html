@@ -89,6 +89,9 @@ let EP=null, STEPS=[], cur=0, playing=null;
 let view={off:0, span:0};   // M15 可见窗口：起始序号偏移 + 跨度（根数），用于缩放/平移
 const RPAD=0.12;            // 图右侧留白比例
 const $=id=>document.getElementById(id);
+// 价格精度跟随这笔记录（MT5 品种 digits，旧记录没有就用 2 位）
+let PD=2;
+const fmtP=v=>(v==null||isNaN(v))?'—':Number(v).toFixed(PD);
 
 // ---- 下拉：读 index.json 列出所有局 ----
 fetch('index.json').then(r=>r.ok?r.json():null).then(list=>{
@@ -107,6 +110,7 @@ $('file').addEventListener('change',e=>{
 
 function load(ep){
   EP=ep;
+  PD=Number.isInteger(ep.meta&&ep.meta.digits)?Math.max(0,Math.min(8,ep.meta.digits)):2;
   STEPS=ep.steps.filter(s=>('decision' in s)||('event' in s));
   cur=0;
   // 初始可见窗口：整段 M15
@@ -114,7 +118,7 @@ function load(ep){
   view.off=0; view.span=m.length;
   $('slider').max=STEPS.length-1; $('slider').value=0;
   const R=ep.result_R==null?'—':ep.result_R.toFixed(3);
-  $('metaInfo').textContent=`${ep.episode_id} · ${ep.cycle} · ${ep.outcome} · R=${R} · 上${ep.upper} 下${ep.lower}`;
+  $('metaInfo').textContent=`${ep.episode_id} · ${ep.cycle} · ${ep.outcome} · R=${R} · 上${fmtP(ep.upper)} 下${fmtP(ep.lower)}`;
   render();
 }
 
@@ -151,7 +155,7 @@ function candles(ctx, bars, opts){
   x.fillStyle='#8b93a3'; x.font='10px monospace'; x.textAlign='left';
   for(let g=0;g<=4;g++){const p=lo+(hi-lo)*g/4,yy=Y(p);
     x.strokeStyle='#1d222c'; x.beginPath();x.moveTo(PL,yy);x.lineTo(W-PR,yy);x.stroke();
-    x.fillText(p.toFixed(2),W-PR+3,yy+3);}
+    x.fillText(fmtP(p),W-PR+3,yy+3);}
   // 竖线事件（下单/成交/出场）：按 bar 的绝对序号 i 匹配
   if(o.vlines){ o.vlines.forEach(vl=>{ const k=show.findIndex(bb=>bb.i===vl.i); if(k<0)return;
     const xc=X(k); x.strokeStyle=vl.col; x.globalAlpha=.9; x.setLineDash([3,3]);
@@ -238,20 +242,20 @@ function drawPanel(){
       `<div class="kv"><b>从bar</b> ${s.from_bar} → ${s.to_bar}</div>`+
       (s.reason?`<div class="reason">${esc(s.reason)}</div>`:'')+`</div>`; return; }
     p.innerHTML=`<div class="card-sec"><h3>事件：${s.event}</h3>`+
-    (s.upper?`<div class="kv"><b>上/下价</b> ${s.upper} / ${s.lower}</div>`:'')+
+    (s.upper?`<div class="kv"><b>上/下价</b> ${fmtP(s.upper)} / ${fmtP(s.lower)}</div>`:'')+
     (s.cycle?`<div class="kv"><b>周期</b> ${s.cycle}</div>`:'')+
     (s.reason?`<div class="reason">${esc(s.reason)}</div>`:'')+`</div>`; return; }
   const d=s.decision||{}, tr=s.extra&&s.extra.trace;
   const actCls=d.side==='buy'?'buy':d.side==='sell'?'sell':'hold';
   let h=`<div class="card-sec"><h3>第 ${cur+1} 步 · bar ${s.bar_index}</h3>`;
   h+=`<div class="kv"><b>动作</b> <span class="act ${actCls}">${d.action||''} ${d.side||''}</span></div>`;
-  if(d.entry)h+=`<div class="kv"><b>入场</b> ${d.entry}</div>`;
-  if(d.sl)h+=`<div class="kv"><b>止损</b> ${d.sl}</div>`;
-  if(d.tp1)h+=`<div class="kv"><b>tp1/tp2</b> ${d.tp1} / ${d.tp2}</div>`;
+  if(d.entry)h+=`<div class="kv"><b>入场</b> ${fmtP(d.entry)}</div>`;
+  if(d.sl)h+=`<div class="kv"><b>止损</b> ${fmtP(d.sl)}</div>`;
+  if(d.tp1)h+=`<div class="kv"><b>tp1/tp2</b> ${fmtP(d.tp1)} / ${fmtP(d.tp2)}</div>`;
   if(d.cycle)h+=`<div class="kv"><b>周期</b> ${d.cycle}</div>`;
   const ex=s.extra||{};
-  if(ex.filled_at)h+=`<div class="kv"><b>成交价</b> ${ex.filled_at}</div>`;
-  if(ex.exit!=null)h+=`<div class="kv"><b>出场</b> ${ex.exit} (${ex.outcome})</div>`;
+  if(ex.filled_at)h+=`<div class="kv"><b>成交价</b> ${fmtP(ex.filled_at)}</div>`;
+  if(ex.exit!=null)h+=`<div class="kv"><b>出场</b> ${fmtP(ex.exit)} (${ex.outcome})</div>`;
   if(d.reason)h+=`<div class="reason">${esc(d.reason)}</div>`;
   h+='</div>';
   if(tr){ if(tr.cards_text)h+=det('发给AI的经验卡',tr.cards_text);

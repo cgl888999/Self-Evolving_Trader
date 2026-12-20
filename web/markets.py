@@ -207,7 +207,8 @@ class MarketManager:
                     ai = state.get('ai') or {}
                     markets.append(dict(id=mid, active=mid == self.active, source=source,
                                         symbol=symbol, interval=interval, high_interval=C.TF_PAIR[interval],
-                                        price=state.get('price'), booting=switching or bool(state.get('booting')),
+                                        price=state.get('price'), digits=state.get('digits'),
+                                        booting=switching or bool(state.get('booting')),
                                         error=state.get('error', ''), paused=e.paused, busy=bool(ai.get('busy')),
                                         task=ai.get('task', ''), phase=ai.get('phase', 'planning'),
                                         position=bool(state.get('position')), pending=bool(state.get('pending')),

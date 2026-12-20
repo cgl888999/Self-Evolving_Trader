@@ -92,8 +92,8 @@ def compute_labels(ep: dict, df: pd.DataFrame) -> dict:
         "mae_R": round(mae_R, 3),
         "mfe_bar": mfe_bar,
         "hold_to_time_R": round(hold_to_time_R, 3),
-        "entry": round(entry, 3),
-        "risk": round(risk, 3),
+        "entry": round(entry, C.PRICE_DIGITS),
+        "risk": round(risk, max(3, C.PRICE_DIGITS)),
     }
 
 

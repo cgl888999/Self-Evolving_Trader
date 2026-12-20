@@ -14,6 +14,7 @@ import pandas as pd
 
 from . import config as C
 from . import data as D
+from . import prompt as P
 
 
 # ---------- 决策协议 ----------
@@ -866,7 +867,7 @@ def _apply_decision(dec: BarDecision, state: EpisodeState, ref_price: float | No
         # 持仓期间收到反向单：转为平仓触发单，触发后直接平仓结束本局，不反手开新仓。
         state.pending = Order(kind, dec.side, dec.entry, 0.0, 0.0, 0.0)
         dec.sl = dec.tp1 = dec.tp2 = 0.0
-        tag = f"反向{'突破' if kind == 'stop' else '限价'}单转为平仓触发 @ {dec.entry:g}（仅平仓，不反手开仓）。"
+        tag = f"反向{'突破' if kind == 'stop' else '限价'}单转为平仓触发 @ {P.fmt_price(dec.entry)}（仅平仓，不反手开仓）。"
         dec.reason = tag + dec.reason
     elif a == "cancel":
         state.pending = None

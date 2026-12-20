@@ -25,7 +25,7 @@ from sim import config as C
 
 from . import binance_feed as F
 from microstructure.profile import VP_HOURS, _fl, nice_bin, dynamic_profile, vp_calc
-from sim.prompt import fmt_vol
+from sim.prompt import fmt_price, fmt_price_signed, fmt_vol
 
 CACHE_FILE = C.DATA_DIR / "web" / ".heat_cache.jsonl"   # 挂单分钟桶存盘（已 gitignore）
 
@@ -494,7 +494,8 @@ class HeatFeed:
 
         def one(q: float, i: int, side: int) -> str:
             mid = (i + 0.5) * b
-            s = f"{_rng(i, b, d)}（量{fmt_vol(q)}，约为中位数的{q / med:.0f}倍，距现价{mid - price:+.{d}f}"
+            s = (f"{_rng(i, b, d)}（量{fmt_vol(q)}，约为中位数的{q / med:.0f}倍，"
+                 f"距现价{fmt_price_signed(mid - price, max(C.PRICE_DIGITS, d))}")
             n = persist(i, side)
             if n >= 40:
                 s += "，40分钟以上高于中位数2倍"
@@ -551,14 +552,16 @@ class HeatFeed:
             return ""
         vb = vp["bin"]
         d = _dec(vb)
+        # 价位精度：品种 digits 与格子精度取大者（POC/价值区是格子中点，不能比格子还粗）
+        pd = max(C.PRICE_DIGITS, d)
         poc, val, vah = vp["poc"], vp["val"], vp["vah"]
         where = "在价值区上方" if price > vah else "在价值区下方" if price < val else "在价值区内"
         rows = vp["rows"]
         up = sum(v for i, v in rows if (i + 0.5) * vb > price)
         dn = sum(v for i, v in rows if (i + 0.5) * vb < price)
         s = (f"成交量分布(近{vp['hours']}小时，每格{vb:g}，按1分钟K线估算)："
-             f"POC {poc:.{d}f}；价值区(70%成交量) {val:.{d}f}-{vah:.{d}f}；"
-             f"现价{price:.2f}{where}，距POC {price - poc:+.2f}")
+             f"POC {fmt_price(poc, pd)}；价值区(70%成交量) {fmt_price(val, pd)}-{fmt_price(vah, pd)}；"
+             f"现价{fmt_price(price)}{where}，距POC {fmt_price_signed(price - poc)}")
         if up + dn > 0:
             s += f"；现价上方成交量占{up / (up + dn) * 100:.0f}%、下方占{dn / (up + dn) * 100:.0f}%"
         lines = [s]
@@ -566,9 +569,9 @@ class HeatFeed:
         p8 = self.profile(8)                                 # 再给一个短窗口，看最近重心有没有移动
         if p8:
             b8 = p8["bin"]
-            d8 = _dec(b8)
-            lines.append(f"近8小时分布(每格{b8:g})：POC {p8['poc']:.{d8}f}；"
-                         f"价值区 {p8['val']:.{d8}f}-{p8['vah']:.{d8}f}")
+            d8 = max(C.PRICE_DIGITS, _dec(b8))
+            lines.append(f"近8小时分布(每格{b8:g})：POC {fmt_price(p8['poc'], d8)}；"
+                         f"价值区 {fmt_price(p8['val'], d8)}-{fmt_price(p8['vah'], d8)}")
 
         det = []
         hv = vp.get("_hvn") or []

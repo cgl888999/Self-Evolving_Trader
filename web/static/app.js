@@ -36,7 +36,9 @@
     const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
     return h > 0 ? `${pad(h)}:${pad(m)}:${pad(r)}` : `${pad(m)}:${pad(r)}`;
   };
-  const fx = (v, d = 2) => (v === null || v === undefined || v === 0 || isNaN(v)) ? "—" : Number(v).toFixed(d);
+  // 价格小数位跟随当前品种（/api/state 的 digits，MT5 取 symbol_info.digits）
+  let PRICE_DIGITS = 2;
+  const fx = (v, d = PRICE_DIGITS) => (v === null || v === undefined || v === 0 || isNaN(v)) ? "—" : Number(v).toFixed(d);
   const esc = s => String(s ?? "").replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
 
   /* ---------------- 图表 ---------------- */
@@ -53,7 +55,7 @@
       crosshair: { mode: LW.CrosshairMode.Normal,
                    vertLine: { color: "rgba(94,234,212,0.35)", labelBackgroundColor: "#0d9488" },
                    horzLine: { color: "rgba(94,234,212,0.35)", labelBackgroundColor: "#0d9488" } },
-      localization: { timeFormatter: t => mdhm(t), priceFormatter: p => p.toFixed(2) },
+      localization: { timeFormatter: t => mdhm(t), priceFormatter: p => p.toFixed(PRICE_DIGITS) },
     }, opts));
   }
   const candleOpts = { upColor: C.up, downColor: C.down, borderUpColor: C.up, borderDownColor: C.down,
@@ -68,6 +70,15 @@
   const h1c = h1.addCandlestickSeries(candleOpts);
   const h1e = h1.addLineSeries({ color: C.ema, lineWidth: 2, priceLineVisible: false,
                                  lastValueVisible: false, crosshairMarkerVisible: false });
+
+  // 切换品种时同步价格精度：坐标轴刻度/十字光标标签/序列价格格式都按 digits 显示
+  function applyPriceDigits(d) {
+    const n = Number.isInteger(d) ? Math.max(0, Math.min(8, d)) : 2;
+    if (n === PRICE_DIGITS) return;
+    PRICE_DIGITS = n;
+    const pf = { type: "price", precision: n, minMove: Math.pow(10, -n) };
+    for (const series of [m15c, m15e, h1c, h1e]) series.applyOptions({ priceFormat: pf });
+  }
 
   // 副图：成交量柱（主周期每根的成交量，涨绿跌红）+ 蓝色 CVD 累计主动净量曲线。和大周期二选一，默认成交量。
   const h1v = h1.addHistogramSeries({ priceFormat: { type: "volume" }, priceLineVisible: false,
@@ -305,7 +316,7 @@
           octx.strokeStyle = color; octx.globalAlpha = .85; octx.setLineDash([6, 4]); octx.lineWidth = 1.2;
           octx.beginPath(); octx.moveTo(0, yc); octx.lineTo(paneW, yc); octx.stroke(); octx.setLineDash([]);
           octx.globalAlpha = 1;
-          const txt = `${label} ${price.toFixed(2)}`;
+          const txt = `${label} ${price.toFixed(PRICE_DIGITS)}`;
           const tw = octx.measureText(txt).width;
           octx.fillStyle = "rgba(5,9,16,0.85)";
           octx.fillRect(6, yc - 17, tw + 12, 15);
@@ -455,7 +466,7 @@
         hctx.strokeStyle = "rgba(251,191,36,0.75)"; hctx.lineWidth = 1; hctx.setLineDash([5, 4]);
         hctx.beginPath(); hctx.moveTo(0, yp); hctx.lineTo(paneW, yp); hctx.stroke(); hctx.setLineDash([]);
         hctx.font = "600 10.5px JetBrains Mono, monospace";
-        const txt = `POC ${vp.poc.toFixed(2)}`, tw = hctx.measureText(txt).width;
+        const txt = `POC ${vp.poc.toFixed(PRICE_DIGITS)}`, tw = hctx.measureText(txt).width;
         hctx.fillStyle = "rgba(5,9,16,0.85)"; hctx.fillRect(paneW - tw - 14, yp - 8, tw + 10, 15);
         hctx.fillStyle = "#fbbf24"; hctx.fillText(txt, paneW - tw - 9, yp + 3);
       }
@@ -587,7 +598,8 @@
       card.classList.toggle('active', selected);
       pick.setAttribute('aria-pressed', String(selected));
       const phase = m.error ? '行情异常' : m.booting ? '连接中' : m.paused ? '已暂停' : m.busy ? (m.task || '分析中') : PHASE_NAME[m.phase] || '等待中';
-      const price = m.price == null ? '—' : Number(m.price).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 8 });
+      const md = Number.isInteger(m.digits) ? Math.max(0, Math.min(8, m.digits)) : 2;
+      const price = m.price == null ? '—' : Number(m.price).toLocaleString('en-US', { minimumFractionDigits: md, maximumFractionDigits: md });
       const name = `${sourceNames[m.source] || m.source} · ${m.symbol} · ${m.interval}`;
       pick.title = `${name} · ${m.error || phase}${m.last_action ? ' · 最近：' + (ACT[m.last_action] || m.last_action) : ''}`;
       pick.innerHTML = `<span><b>${esc(m.symbol)}</b>${esc(m.interval)}</span>
@@ -852,6 +864,7 @@
     }
     S = s;
     TIME_UTC = !!s.time_utc;
+    applyPriceDigits(s.digits);
     renderAccount(s);        // 账户是全局的，行情还在连的时候也要显示
     if (first) {
       if (id) loadMarkets();
@@ -906,8 +919,8 @@
     }
     const mt = s.min_tp1_atr != null ? s.min_tp1_atr : (CFG.min_tp1_atr || 0);
     const am = s.atr_mult != null ? s.atr_mult : (CFG.atr_mult || 0);
-    if (t1) t1.textContent = `当前 ATR≈${atr.toFixed(2)}，${mt}×ATR≈${(mt * atr).toFixed(1)} 点`;
-    if (zn) zn.textContent = `当前区间带宽≈${(2 * am * atr).toFixed(1)} 点`;
+    if (t1) t1.textContent = `当前 ATR≈${atr.toFixed(PRICE_DIGITS)}，${mt}×ATR≈${(mt * atr).toFixed(PRICE_DIGITS)} 点`;
+    if (zn) zn.textContent = `当前区间带宽≈${(2 * am * atr).toFixed(PRICE_DIGITS)} 点`;
   }
 
   /* ---------------- 顶栏：交易账户 + 实盘标记 ---------------- */
@@ -962,7 +975,7 @@
     $("hiTf").textContent = s.high_interval ? " · 大周期 " + s.high_interval : "";
     const pe = $("price");
     if (s.price != null) {
-      pe.textContent = Number(s.price).toFixed(2);
+      pe.textContent = Number(s.price).toFixed(PRICE_DIGITS);
       if (lastPrice !== null && s.price !== lastPrice) {
         pe.classList.remove("up", "down"); void pe.offsetWidth;
         pe.classList.add(s.price > lastPrice ? "up" : "down");
@@ -1147,7 +1160,7 @@
     for (const [k, label, cls] of nums) {
       const v = partialNum(raw, k);
       if (v === null || (v === 0 && k !== "skip") || (k === "skip" && !v)) continue;
-      out.push(`<span class="chip"><span>${label}</span><b class="${cls}">${k === "skip" ? v + " 根" : v.toFixed(2)}</b></span>`);
+      out.push(`<span class="chip"><span>${label}</span><b class="${cls}">${k === "skip" ? v + " 根" : v.toFixed(PRICE_DIGITS)}</b></span>`);
     }
     return out.join("");
   }
@@ -1298,7 +1311,7 @@
         <span class="badge ${o.side === "buy" ? "b-buy" : "b-sell"}">${o.kind === "stop" ? "突破单" : "限价单"} · ${o.side === "buy" ? "多" : "空"}</span></div>
         ${o.real ? `<div class="muted small mono">券商 #${o.live_ticket ?? "—"}</div>` : ""}
         <div class="kv"><div><span>挂单价</span><b class="c-entry">${fx(o.entry)}</b></div>
-        <div><span>距现价</span><b>${dist == null ? "—" : (dist >= 0 ? "+" : "") + dist.toFixed(2)}</b></div>
+        <div><span>距现价</span><b>${dist == null ? "—" : (dist >= 0 ? "+" : "") + dist.toFixed(PRICE_DIGITS)}</b></div>
         <div><span>止损</span><b class="c-sl">${fx(o.sl)}</b></div>
         <div><span>TP1 / TP2</span><b class="c-tp small">${fx(o.tp1)} / ${fx(o.tp2)}</b></div></div>
         <div class="muted small">每根收盘 AI 可以撤单或改价。</div></div>`;

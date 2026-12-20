@@ -16,7 +16,7 @@ from pathlib import Path
 import pandas as pd
 from . import config as C, data as D, llm
 from .card_features import features, similarity
-from .prompt import delta_cvd_series, fmt_signed_vol, fmt_vol
+from .prompt import delta_cvd_series, fmt_price, fmt_signed_vol, fmt_vol
 
 _cards_lock = threading.RLock()
 
@@ -43,9 +43,10 @@ def _bars_text(df: pd.DataFrame) -> str:
     deltas, cvds = delta_cvd_series(df)
     has_flow = deltas is not None and cvds is not None
     for k, (_, r) in enumerate(df.iterrows()):
-        row = f"{r['open']:.2f},{r['high']:.2f},{r['low']:.2f},{r['close']:.2f}"
+        row = (f"{fmt_price(r['open'])},{fmt_price(r['high'])},"
+               f"{fmt_price(r['low'])},{fmt_price(r['close'])}")
         if has_ema:
-            row += f",{r['ema20']:.2f}" if pd.notna(r["ema20"]) else ",-"
+            row += f",{fmt_price(r['ema20'])}" if pd.notna(r["ema20"]) else ",-"
         if has_vol:
             row += f",{fmt_vol(r['tick_volume'])}"
         if has_flow:
@@ -99,7 +100,7 @@ def structure_text(seg: pd.DataFrame, n_total: int) -> str:
     hi_i = max(range(len(h)), key=lambda i: h[i])
     lo_i = min(range(len(l)), key=lambda i: l[i])
     net = (c[-1] - c[0]) / atr
-    line1 = (f"前{len(seg)}根: 高{h[hi_i]:.2f}({lab(hi_i)}) 低{l[lo_i]:.2f}({lab(lo_i)}) "
+    line1 = (f"前{len(seg)}根: 高{fmt_price(h[hi_i])}({lab(hi_i)}) 低{fmt_price(l[lo_i])}({lab(lo_i)}) "
              f"净{'涨' if net >= 0 else '跌'}{abs(net):.1f}ATR")
     if "ema20" in seg.columns:
         e = seg["ema20"].astype(float)
@@ -112,7 +113,7 @@ def structure_text(seg: pd.DataFrame, n_total: int) -> str:
     lines = [line1]
     pv = _pivots(h, l, C.CARD_PIVOT_ATR * atr)[-C.CARD_PIVOT_MAX:]
     if pv:
-        lines.append("摆动: " + " ".join(f"{lab(i)}{'高' if t == 'H' else '低'}{p:.2f}" for i, t, p in pv))
+        lines.append("摆动: " + " ".join(f"{lab(i)}{'高' if t == 'H' else '低'}{fmt_price(p)}" for i, t, p in pv))
     if "tick_volume" in seg.columns:
         v = seg["tick_volume"].astype(float).fillna(0).tolist()
         mean = sum(v) / len(v) if v else 0
@@ -138,7 +139,7 @@ def _zone_text(step: dict, ep: dict, atr: float) -> tuple[dict, str]:
     rel = lambda p: ("" if close is None or atr <= 0 else
                      f"(收盘{'上方' if p >= close else '下方'}{abs(p - close) / atr:.1f}ATR)")
     return ({"upper": up, "lower": lo},
-            f"阻力 {up:.2f}{rel(up)} 支撑 {lo:.2f}{rel(lo)}")
+            f"阻力 {fmt_price(up)}{rel(up)} 支撑 {fmt_price(lo)}{rel(lo)}")
 
 
 def _after_text(steps: list, idx: int, j: int, ep: dict) -> str:
@@ -157,20 +158,20 @@ def _after_text(steps: list, idx: int, j: int, ep: dict) -> str:
             continue
         if a in ("place_stop", "place_limit"):
             if ex.get("reverse_exit"):
-                items.append(f"第{k}根挂反向平仓({'突破' if a == 'place_stop' else '限价'})@{d.get('entry')}")
+                items.append(f"第{k}根挂反向平仓({'突破' if a == 'place_stop' else '限价'})@{fmt_price(d.get('entry'))}")
             else:
                 items.append(f"第{k}根挂{'多' if d.get('side') == 'buy' else '空'}"
-                             f"{'突破' if a == 'place_stop' else '限价'}单@{d.get('entry')}")
+                             f"{'突破' if a == 'place_stop' else '限价'}单@{fmt_price(d.get('entry'))}")
         elif a == "cancel":
             items.append(f"第{k}根撤单")
         elif a == "modify":
-            parts = [f"{nm}{d[key]}" for nm, key in (("止损", "sl"), ("tp1=", "tp1"), ("tp2=", "tp2")) if d.get(key)]
+            parts = [f"{nm}{fmt_price(d[key])}" for nm, key in (("止损", "sl"), ("tp1=", "tp1"), ("tp2=", "tp2")) if d.get(key)]
             items.append(f"第{k}根改单({' '.join(parts)})")
         elif a == "filled":
-            items.append(f"第{k}根成交@{ex.get('filled_at')}")
+            items.append(f"第{k}根成交@{fmt_price(ex.get('filled_at'))}")
         elif a == "auto_exit":
             half = "(tp1已平半仓)" if ex.get("half_closed") else ""
-            items.append(f"第{k}根{ex.get('outcome', '出场')}@{ex.get('exit')}{half}")
+            items.append(f"第{k}根{ex.get('outcome', '出场')}@{fmt_price(ex.get('exit'))}{half}")
     if len(items) > C.CARD_AFTER_MAX:
         keep_head = C.CARD_AFTER_MAX // 2
         items = items[:keep_head] + ["…"] + items[-(C.CARD_AFTER_MAX - keep_head):]
@@ -409,7 +410,8 @@ def _ask_ai_keep(side_cards: list[dict], keep_n: int, side_name: str) -> list[st
         lines.append(
             f"#{n} {_credit_label(c)} 周期={c['cycle']}\n"
             f"  理由: {c['reason'][:120]}\n"
-            f"  决策: {d['action']} {d['side']} 入场{d['entry']} 止损{d['sl']} tp1={d['tp1']} tp2={d['tp2']}"
+            f"  决策: {d['action']} {d['side']} 入场{fmt_price(d['entry'])} 止损{fmt_price(d['sl'])} "
+            f"tp1={fmt_price(d['tp1'])} tp2={fmt_price(d['tp2'])}"
         )
     system = (f"下面是同一市场周期的 {len(side_cards)} 个{side_name}交易例子(编号 1 到 {len(side_cards)})。"
               f"请选出 {keep_n} 个最有代表性、互相最不雷同的保留："
@@ -547,7 +549,7 @@ def _scale_note(chosen: list[dict], context: dict) -> str:
         return ""
     sample = refs[0]
     return (f"[说明] 下面案例来自其它品种/时期，价位尺度与当前不同"
-            f"（案例约 {sample:.2f}，当前品种约 {price:.2f}）。\n"
+            f"（案例约 {fmt_price(sample)}，当前品种约 {fmt_price(price)}）。\n"
             f"请只看结构、形态和动作，**不要把案例里的具体价位当作当前品种的入场/止损/止盈**。")
 
 
@@ -595,8 +597,8 @@ def pick_cards_text(cycle: str, around_time: int | None = None, market_context: 
                 hdr = "开,高,低,收,ema20,量,净量,cvd" if cols >= 8 else raw_h
                 parts.append(f"{name} 最近{len(rows)}根({hdr}): {raw}")
         parts.append(f"当时的想法: {c['reason']}")
-        parts.append(f"当时决策: {d['action']} {d['side']} 入场{d['entry']} 止损{d['sl']} "
-                     f"tp1={d['tp1']} tp2={d['tp2']}")
+        parts.append(f"当时决策: {d['action']} {d['side']} 入场{fmt_price(d['entry'])} 止损{fmt_price(d['sl'])} "
+                     f"tp1={fmt_price(d['tp1'])} tp2={fmt_price(d['tp2'])}")
         # "之后发生 + 浮盈浮亏" 是整局一个(三重障碍是局级标签)，同局多张卡会重复；
         # 只在开仓卡(place_stop/place_limit)上显示，modify/cancel 卡不重复。
         if c.get("after") and d.get("action") in ("place_stop", "place_limit"):
