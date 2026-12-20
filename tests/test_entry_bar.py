@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import patch
 
 import pandas as pd
+import pytest
 
 from sim import engine as E
 
@@ -147,6 +148,35 @@ class EntryBarTests(unittest.TestCase):
         with patch.object(E.C, "USE_TICK_FOR_SAME_BAR", False):
             runner = self.run_fill((98, 104, 94, 99), ticks=[98, 100, 94, 99], use_ticks=True)
         self.assertFalse(runner.done)
+
+
+def test_feed_retry_after_ai_failure_does_not_duplicate_bars():
+    """AI 调用异常后 worker 重喂同一根：_bars 不能重复记，决策也只落一条。"""
+    class Flaky:
+        def __init__(self):
+            self.calls = 0
+
+        def plan(self, _):
+            return E.ZonePlan("震荡区间", 100, 90)
+
+        def decide(self, _, __):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("stream broken")
+            return E.BarDecision("hold")
+
+    df = pd.DataFrame([(99, 100, 98, 99)] * 3, columns=["open", "high", "low", "close"])
+    df["time"] = [0, 900, 1800]
+    df["atr"] = 1.0
+    dec = Flaky()
+    runner = E.EpisodeRunner(dec, "retry-test", use_ticks=False)
+    runner.begin(df, 0)
+    runner.engaged = True
+    with pytest.raises(RuntimeError):
+        runner.feed(df, 1)
+    assert runner.feed(df, 1) is False       # 重喂同一根正常完成
+    assert len(runner._bars) == 1
+    assert len([s for s in runner.ep.steps if "decision" in s]) == 1
 
 
 if __name__ == "__main__":

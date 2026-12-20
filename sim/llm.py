@@ -158,45 +158,60 @@ def _stream_chat(payload, base, sink, diagnostics=None):
     import json as _json
     headers = {"content-type": "application/json",
                "authorization": f"Bearer {_key(base)}"}
-    content, usage = [], {}
     diag = diagnostics if diagnostics is not None else {}
-    diag.update(finish_reason=None, reasoning_chars=0, content_chars=0,
-                termination="error")
-    with httpx.stream("POST", f"{base}/chat/completions", headers=headers,
-                      json=payload, timeout=180) as r:
-        if r.status_code != 200:
-            raise RuntimeError(f"HTTP {r.status_code}: {r.read()[:200]!r}")
-        for line in r.iter_lines():
-            if not line or not line.startswith("data:"):
-                continue
-            data = line[5:].strip()
-            if data == "[DONE]":
-                diag["termination"] = "done"
-                break
-            try:
-                chunk = _json.loads(data)
-            except _json.JSONDecodeError:
-                continue
-            if chunk.get("usage"):
-                usage = chunk["usage"]
-            for ch in chunk.get("choices", []):
-                if ch.get("finish_reason") is not None:
-                    diag["finish_reason"] = ch["finish_reason"]
-                delta = ch.get("delta") or {}
-                rc = delta.get("reasoning_content")
-                if rc:
-                    diag["reasoning_chars"] += len(rc)
-                    if sink:
-                        sink(rc, "reasoning")
-                c = delta.get("content")
-                if c:
-                    diag["content_chars"] += len(c)
-                    content.append(c)
-                    if sink:
-                        sink(c, "content")
-        else:
-            diag["termination"] = "eof"
-    return "".join(content), usage
+    attempts = 3
+    last_err = None
+    for attempt in range(attempts):
+        content, usage = [], {}
+        diag.update(finish_reason=None, reasoning_chars=0, content_chars=0,
+                    termination="error")
+        try:
+            with httpx.stream("POST", f"{base}/chat/completions", headers=headers,
+                              json=payload, timeout=180) as r:
+                if r.status_code != 200:
+                    raise RuntimeError(f"HTTP {r.status_code}: {r.read()[:200]!r}")
+                for line in r.iter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        diag["termination"] = "done"
+                        break
+                    try:
+                        chunk = _json.loads(data)
+                    except _json.JSONDecodeError:
+                        continue
+                    if chunk.get("usage"):
+                        usage = chunk["usage"]
+                    for ch in chunk.get("choices", []):
+                        if ch.get("finish_reason") is not None:
+                            diag["finish_reason"] = ch["finish_reason"]
+                        delta = ch.get("delta") or {}
+                        rc = delta.get("reasoning_content")
+                        if rc:
+                            diag["reasoning_chars"] += len(rc)
+                            if sink:
+                                sink(rc, "reasoning")
+                        c = delta.get("content")
+                        if c:
+                            diag["content_chars"] += len(c)
+                            content.append(c)
+                            if sink:
+                                sink(c, "content")
+                else:
+                    diag["termination"] = "eof"
+            return "".join(content), usage
+        except httpx.TransportError as exc:
+            # 流被对端/网关中途掐断（常见：incomplete chunked read、读超时）——
+            # 换一次连接重来，别把整次分析直接判失败。
+            last_err = exc
+            if attempt + 1 >= attempts:
+                raise
+            logger.debug("流式连接中断（%s），第 %d 次重试", type(exc).__name__, attempt + 1)
+            if sink:
+                sink("\n\n（连接中断，正在重试本次请求）\n\n", "reasoning")
+            time.sleep(1.5 * (attempt + 1))
+    raise last_err
 
 
 def _messages(system: str, user: str, stable_user: str = "",
@@ -390,44 +405,58 @@ def chat_stream(system: str, user: str, max_tokens: int | None = 2048,
         finally:
             stop.set()
     headers = {"content-type": "application/json", "authorization": f"Bearer {_key(base)}"}
-    content, usage = [], {}
     diag = diagnostics if diagnostics is not None else {}
-    diag.update(finish_reason=None, reasoning_chars=0, content_chars=0, termination="error")
-    with httpx.stream("POST", f"{base}/chat/completions", headers=headers,
-                      json=payload, timeout=180) as r:
-        if r.status_code != 200:
-            raise RuntimeError(f"HTTP {r.status_code}: {r.read()[:200]!r}")
-        for line in r.iter_lines():
-            if not line or not line.startswith("data:"):
-                continue
-            data = line[5:].strip()
-            if data == "[DONE]":
-                diag["termination"] = "done"
-                break
-            try:
-                chunk = _json.loads(data)
-            except _json.JSONDecodeError:
-                continue
-            if chunk.get("usage"):
-                usage = chunk["usage"]
-            for ch in chunk.get("choices", []):
-                if ch.get("finish_reason") is not None:
-                    diag["finish_reason"] = ch["finish_reason"]
-                delta = ch.get("delta") or {}
-                rc = delta.get("reasoning_content")
-                if rc:
-                    diag["reasoning_chars"] += len(rc)
-                    if sink:
-                        sink(rc, "reasoning")
-                c = delta.get("content")
-                if c:
-                    diag["content_chars"] += len(c)
-                    content.append(c)
-                    if sink:
-                        sink(c, "content")
-        else:
-            diag["termination"] = "eof"
-    return "".join(content), usage
+    attempts = 3
+    last_err = None
+    for attempt in range(attempts):
+        content, usage = [], {}
+        diag.update(finish_reason=None, reasoning_chars=0, content_chars=0, termination="error")
+        try:
+            with httpx.stream("POST", f"{base}/chat/completions", headers=headers,
+                              json=payload, timeout=180) as r:
+                if r.status_code != 200:
+                    raise RuntimeError(f"HTTP {r.status_code}: {r.read()[:200]!r}")
+                for line in r.iter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        diag["termination"] = "done"
+                        break
+                    try:
+                        chunk = _json.loads(data)
+                    except _json.JSONDecodeError:
+                        continue
+                    if chunk.get("usage"):
+                        usage = chunk["usage"]
+                    for ch in chunk.get("choices", []):
+                        if ch.get("finish_reason") is not None:
+                            diag["finish_reason"] = ch["finish_reason"]
+                        delta = ch.get("delta") or {}
+                        rc = delta.get("reasoning_content")
+                        if rc:
+                            diag["reasoning_chars"] += len(rc)
+                            if sink:
+                                sink(rc, "reasoning")
+                        c = delta.get("content")
+                        if c:
+                            diag["content_chars"] += len(c)
+                            content.append(c)
+                            if sink:
+                                sink(c, "content")
+                else:
+                    diag["termination"] = "eof"
+            return "".join(content), usage
+        except httpx.TransportError as exc:
+            # 流被对端/网关中途掐断（incomplete chunked read、读超时等）：换连接重试，别直接判失败
+            last_err = exc
+            if attempt + 1 >= attempts:
+                raise
+            logger.debug("流式连接中断（%s），第 %d 次重试", type(exc).__name__, attempt + 1)
+            if sink:
+                sink("\n\n（连接中断，正在重试本次请求）\n\n", "reasoning")
+            time.sleep(1.5 * (attempt + 1))
+    raise last_err
 
 
 def extract_json(text: str) -> dict:

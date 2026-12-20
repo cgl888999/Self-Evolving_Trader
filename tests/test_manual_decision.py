@@ -200,6 +200,23 @@ def test_manual_analysis_with_position_commits_decision(live):
     assert e.runner.state.position is not None
 
 
+def test_failed_manual_analysis_keeps_request_for_retry(live):
+    """手动分析失败：请求不丢，worker 20 秒后会重试这一次；重试成功才清掉请求。"""
+    e = live
+    e.paused = False
+    e._decision_requested = True
+    e.ai.decide.side_effect = RuntimeError("incomplete chunked read")
+    with pytest.raises(RuntimeError):
+        e._worker_step()
+    assert e._decision_requested is True
+    assert not e.ai_busy
+    e.ai.decide.side_effect = None
+    e.ai.decide.return_value = BarDecision("hold")
+    e._worker_step()
+    assert e._decision_requested is False
+    assert e.ai.decide.call_count == 2
+
+
 def test_manual_request_satisfied_by_bar_close_decision(live):
     """立即分析刚点完这根就收盘：正常收盘决策就算这次分析，不对同一根重复调模型。"""
     e = live

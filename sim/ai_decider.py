@@ -7,7 +7,9 @@ from __future__ import annotations
 import logging
 import inspect
 import math
+import re
 import threading
+import time
 import pandas as pd
 from . import llm, prompt as P, config as C
 from .engine import ZonePlan, BarDecision, EpisodeState
@@ -16,35 +18,74 @@ from .engine import ZonePlan, BarDecision, EpisodeState
 _LOG = logging.getLogger(__name__)
 
 
-class _AIGate:
-    """全局 AI 分析并发闸门：同时最多跑 C.MAX_CONCURRENT_AI 个分析，0 表示不限制。
+def interval_priority(interval: str) -> int:
+    """排队的优先键：周期秒数，越小越优先（5m=300 排在 15m=900、30m=1800、1h=3600 前面）。
 
-    多市场并行时每个市场各有 AI 线程；设了上限后，超出的分析在这里排队，
-    等前面的分析结束后按先后顺序拿到名额。
+    认不出的周期排最后（10^9），不要因为缺省值 0 冒到最前面。
+    """
+    iv = str(interval or "").strip().lower()
+    if not iv:
+        return 10 ** 9
+    sec = C.TF_SECONDS.get(iv)
+    if sec:
+        return int(sec)
+    m = re.fullmatch(r"(\d+)\s*([smhd])", iv)
+    if m:
+        unit = {"s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)]
+        return int(m.group(1)) * unit
+    return 10 ** 9
+
+
+class _AIGate:
+    """全局 AI 分析队列 + 并发闸门。
+
+    - 同时最多跑 C.MAX_CONCURRENT_AI 个分析，0 表示不限制。
+    - 排队按“周期小优先”：整点时 5m/15m/30m/1h 往往一起收盘，先分析 5m，
+      再 15m、30m、1h……同一周期内先到先得。
+    - 第一个请求会先等一个很短的汇总窗口（AI_QUEUE_BATCH_SEC），把同一时刻收盘的
+      各市场攒进同一个队列，再按周期顺序派发名额。
     """
 
     def __init__(self):
         self._cond = threading.Condition()
         self._running = 0
+        self._waiters = []          # [[优先级, 到达序号], ...]；列表对象本身就是票据
+        self._seq = 0
+        self._collect_until = 0.0   # 汇总窗口截止时刻（time.monotonic）
 
-    def acquire(self, cancel=None, on_wait=None) -> bool:
-        """拿一个名额；cancel() 为真时放弃并返回 False。on_wait 在需要排队时通知一次。"""
+    def acquire(self, priority: int = 0, cancel=None, on_wait=None, window: float = 0.0) -> bool:
+        """拿一个名额；cancel() 为真时放弃并返回 False。on_wait 在因并发上限排队时通知一次。"""
         with self._cond:
+            self._seq += 1
+            ticket = [int(priority), self._seq]
+            self._waiters.append(ticket)
+            if window > 0 and not self._collect_until:
+                self._collect_until = time.monotonic() + float(window)
             notified = False
-            while True:
-                limit = int(getattr(C, "MAX_CONCURRENT_AI", 0) or 0)
-                if limit <= 0 or self._running < limit:
-                    self._running += 1
-                    return True
-                if cancel is not None and cancel():
-                    return False
-                if not notified and on_wait is not None:
-                    notified = True
-                    try:
-                        on_wait()
-                    except Exception:
-                        pass
-                self._cond.wait(timeout=0.2)
+            try:
+                while True:
+                    limit = int(getattr(C, "MAX_CONCURRENT_AI", 0) or 0)
+                    if self._collect_until and time.monotonic() >= self._collect_until:
+                        self._collect_until = 0.0
+                    head = min(self._waiters, key=lambda t: (t[0], t[1]))
+                    free = limit <= 0 or self._running < limit
+                    if head is ticket and free and not self._collect_until:
+                        self._running += 1
+                        return True
+                    if cancel is not None and cancel():
+                        return False
+                    if not free and not notified and on_wait is not None:
+                        notified = True
+                        try:
+                            on_wait()
+                        except Exception:
+                            pass
+                    self._cond.wait(timeout=0.02 if self._collect_until else 0.2)
+            finally:
+                self._waiters = [t for t in self._waiters if t is not ticket]
+                if not self._waiters:
+                    self._collect_until = 0.0
+                    self._cond.notify_all()
 
     def release(self) -> None:
         with self._cond:
@@ -57,6 +98,10 @@ class _AIGate:
         with self._cond:
             return self._running
 
+    def waiting(self) -> int:
+        with self._cond:
+            return len(self._waiters)
+
 
 _AI_GATE = _AIGate()
 
@@ -64,6 +109,11 @@ _AI_GATE = _AIGate()
 def ai_running() -> int:
     """当前正在执行的 AI 分析数量（不含排队中的）。"""
     return _AI_GATE.running
+
+
+def ai_waiting() -> int:
+    """当前在队列里等名额的分析数量。"""
+    return _AI_GATE.waiting()
 
 
 class _Slot:
@@ -75,7 +125,10 @@ class _Slot:
 
     def __enter__(self):
         d = self.decider
-        if not _AI_GATE.acquire(cancel=d.cancel_check, on_wait=d._note_wait):
+        if not _AI_GATE.acquire(
+                interval_priority(getattr(d, "interval", "")),
+                cancel=d.cancel_check, on_wait=d._note_wait,
+                window=float(getattr(d, "batch_window", 0.0) or 0.0)):
             raise InterruptedError("监控已停止")
         self.held = True
         return self
@@ -99,6 +152,8 @@ class AIDecider:
                       "cache_hit": 0, "cache_miss": 0}
         self.symbol = ""                 # AIDecider 不依赖品种，但交易日按品种/周期开盘偏移
         self.interval = ""
+        # 排队优先级按 interval 秒数算（越小越优先）；batch_window 是实盘攒队列窗口，默认 0=不等
+        self.batch_window = 0.0
         self.last_cycle = "震荡区间"   # 上一根模型报告的周期，用于选 seed/卡
         self.last_trace = None          # 最近一次调用的回放数据(prompt/卡/原始输出)
         # 经验卡按周期段落冻结：同一周期内多根 K 线复用同一段卡文本，缓存前缀才稳定。

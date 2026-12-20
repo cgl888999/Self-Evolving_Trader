@@ -660,8 +660,10 @@ class EpisodeRunner:
         closed_bar = df.iloc[j]
         bar = closed_bar if execution_bar is None else execution_bar
         rec_bar = closed_bar if already_filled else bar
-        self._bars.append({k: rec_bar[k] for k in ('time', 'open', 'high', 'low', 'close')})
         bar_time = int(bar["time"])
+        # 同一根重试（例如上一次 AI 调用失败后 worker 重喂这根）不能重复记进 _bars
+        if not (self._bars and int(self._bars[-1]['time']) == bar_time):
+            self._bars.append({k: rec_bar[k] for k in ('time', 'open', 'high', 'low', 'close')})
         if self.ep is None:         # 激活后的第一根：建局，画区间
             self._make_ep(j, bar_time, float(closed_bar["atr"]))
             self.ep.steps.append(self._zone_event(bar_time))

@@ -852,6 +852,9 @@ class LiveEngine:
                         wakeup.clear()
                     with self._market_lock:
                         delay = self._worker_step()
+                    # 上一次 AI 报错后这次跑通了：把过期的错误提示清掉
+                    if str(self.error or "").startswith("AI 调用出错"):
+                        self.error = ""
                 finally:
                     self._context_lock.release()
                 if delay and not self._stop_event.is_set():
@@ -897,7 +900,11 @@ class LiveEngine:
             if not self._decision_requested:
                 return 0.5
             self._decision_requested = False
-            self._decide_latest_close(df)
+            try:
+                self._decide_latest_close(df)
+            except Exception:
+                self._decision_requested = True   # 失败保留请求：20 秒后自动重试这次手动分析
+                raise
             return 0
         self._set_busy(True, self._task_name())
         previous_order = (dataclasses.replace(self.runner.state.pending)
@@ -1278,6 +1285,8 @@ class LiveEngine:
                             max_tokens_plan=None, max_tokens_decide=None)
         self.ai.symbol = getattr(self, "symbol", "")   # 交易日开盘重置按品种/周期的服务器时区算
         self.ai.interval = getattr(self, "interval", "")
+        # 多市场同刻收盘时按周期小到大排队：先等一个很短的汇总窗口再按周期顺序派发名额
+        self.ai.batch_window = float(getattr(C, "AI_QUEUE_BATCH_SEC", 0.0) or 0.0)
         if prev_ai is not None:
             # 上一段还在走时按本会话计；已经重置过就沿用它记下的上一次会话轮数
             try:
