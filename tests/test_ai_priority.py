@@ -81,3 +81,48 @@ def test_no_batch_window_keeps_immediate_dispatch(monkeypatch):
     with A._Slot(ai):
         pass
     assert time.monotonic() - t0 < 0.2
+
+
+def test_limit_four_pulls_next_from_queue_when_one_finishes(monkeypatch):
+    """上限 4：同时最多 4 个在跑；完成 1 个就按周期顺序从队列里取下一个。"""
+    monkeypatch.setattr(C, "MAX_CONCURRENT_AI", 4)
+    intervals = ["1m", "5m", "15m", "30m", "1h", "4h"]
+    gates = {iv: threading.Event() for iv in intervals}
+    started = []
+    lock = threading.Lock()
+    peak = [0]
+
+    def work(iv):
+        ai = _make(iv, batch_window=0.3)     # 攒一下，保证 6 个都在队列里再派发
+        with A._Slot(ai):
+            with lock:
+                started.append(iv)
+                peak[0] = max(peak[0], A.ai_running())
+            gates[iv].wait(3)
+
+    threads = [threading.Thread(target=work, args=(iv,)) for iv in intervals]
+    for t in threads:
+        t.start()
+    deadline = time.time() + 3
+    while len(started) < 4 and time.time() < deadline:
+        time.sleep(0.02)
+    assert set(started) == {"1m", "5m", "15m", "30m"}   # 最小的 4 个先跑
+    assert A.ai_running() == 4 and A.ai_waiting() == 2
+    time.sleep(0.2)
+    assert len(started) == 4                            # 不会多放行第 5 个
+    assert peak[0] == 4
+
+    gates["5m"].set()                                   # 完成 1 个 → 立刻取下一个
+    deadline = time.time() + 3
+    while len(started) < 5 and time.time() < deadline:
+        time.sleep(0.02)
+    assert started[4] == "1h"                           # 队列里剩下的最小周期
+    assert A.ai_running() == 4 and A.ai_waiting() == 1  # 4h 还在等
+
+    for ev in gates.values():
+        ev.set()
+    for t in threads:
+        t.join(3)
+    assert started == ["1m", "5m", "15m", "30m", "1h", "4h"]
+    assert peak[0] == 4 and len(started) == 6
+    assert A.ai_running() == 0 and A.ai_waiting() == 0

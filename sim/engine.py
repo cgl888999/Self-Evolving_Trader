@@ -646,13 +646,18 @@ class EpisodeRunner:
             return True
         # 跳过中：只数根数，数满就重新判
         if self.skip_left > 0:
-            self.skip_left -= 1
-            if self.skip_left == 0 and passive:
-                self.skip_left = 1  # 恢复在线后再重新规划
-            elif self.skip_left == 0:
-                warmup = df.iloc[j + 1 - C.WARMUP_BARS:j + 1].reset_index(drop=True)
-                self.plan = self.decider.plan(warmup)
-                self._after_plan(df, j)
+            if self.skip_left > 1:
+                self.skip_left -= 1
+                return self.done
+            if passive:
+                return self.done        # 恢复在线后再重新规划（skip_left 保持 1）
+            # 最后一根跳完：让 AI 重新判区间。plan 抛异常时 skip_left 保持 1，
+            # 分析失败后重喂同一根会重做这次规划，不会把局卡死在“跳过中”。
+            warmup = df.iloc[j + 1 - C.WARMUP_BARS:j + 1].reset_index(drop=True)
+            new_plan = self.decider.plan(warmup)
+            self.skip_left = 0
+            self.plan = new_plan
+            self._after_plan(df, j)
             return self.done
         if not self.active:
             return self.done

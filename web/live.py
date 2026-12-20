@@ -306,6 +306,7 @@ class LiveEngine:
         self.paused = False
         self.ai_busy = False
         self.ai_task = ""
+        self._ai_fail_count = 0                  # AI 分析连续失败次数（成功后清零，用于退避重试）
         self.error = ""
         self.connectivity_failed = False
         self.orderflow_on = True                # 默认开启订单流/期权辅助
@@ -852,7 +853,8 @@ class LiveEngine:
                         wakeup.clear()
                     with self._market_lock:
                         delay = self._worker_step()
-                    # 上一次 AI 报错后这次跑通了：把过期的错误提示清掉
+                    # 这一次跑通了：失败重试计数清零，过期的错误提示也清掉
+                    self._ai_fail_count = 0
                     if str(self.error or "").startswith("AI 调用出错"):
                         self.error = ""
                 finally:
@@ -867,9 +869,23 @@ class LiveEngine:
                 self._set_busy(False)
                 if self._stop_event.is_set():
                     return
-                self.error = f"AI 调用出错，20 秒后重试：{e}"
+                # 分析失败：这次的请求仍然留在队列里（收盘那根还在 self.queue、
+                # 手动请求还在 _decision_requested、没开局的下次重建），退避一会儿
+                # 再放回 AI 队列池重新排队分析，直到成功为止。
+                wait_s = self._note_ai_failure(e)
                 traceback.print_exc()
-                self._stop_event.wait(20)
+                self._stop_event.wait(wait_s)
+
+    def _note_ai_failure(self, exc: Exception) -> float:
+        """记录一次 AI 分析失败并返回下次重试前的等待秒数（2、4、8、16、20 秒封顶）。
+
+        失败的这次分析不丢弃：任务仍在队列里，退避时间到后重新向 AI 队列池排一次队。
+        """
+        fails = int(getattr(self, "_ai_fail_count", 0) or 0) + 1
+        self._ai_fail_count = fails
+        wait_s = float(min(20, 2 ** min(fails, 5)))
+        self.error = f"AI 调用出错（第 {fails} 次），已放回队列 {wait_s:g} 秒后重试：{exc}"
+        return wait_s
 
     def _worker_step(self):
         if self.m15 is None or self.switch_req:

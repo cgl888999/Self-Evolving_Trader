@@ -85,7 +85,8 @@ class _AIGate:
                 self._waiters = [t for t in self._waiters if t is not ticket]
                 if not self._waiters:
                     self._collect_until = 0.0
-                    self._cond.notify_all()
+                # 拿走名额后立刻叫醒下一个等待者（不用等它自己超时轮询）
+                self._cond.notify_all()
 
     def release(self) -> None:
         with self._cond:

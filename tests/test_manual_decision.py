@@ -201,7 +201,7 @@ def test_manual_analysis_with_position_commits_decision(live):
 
 
 def test_failed_manual_analysis_keeps_request_for_retry(live):
-    """手动分析失败：请求不丢，worker 20 秒后会重试这一次；重试成功才清掉请求。"""
+    """手动分析失败：请求不丢，退避后会重试这一次；重试成功才清掉请求。"""
     e = live
     e.paused = False
     e._decision_requested = True
@@ -238,3 +238,44 @@ def test_manual_request_satisfied_by_bar_close_decision(live):
     assert e._decision_requested is False
     e._worker_step()                                 # 不该对同一根再分析一遍
     assert e.ai.decide.call_count == 1
+
+
+# ---------------- 失败重试：放回队列池 ----------------
+
+def test_note_ai_failure_backoff_and_message(live):
+    """失败退避 2 → 4 → 8 → 16 → 20 秒封顶，错误提示写清第几次、多久后重试。"""
+    e = live
+    e._ai_fail_count = 0
+    delays = [e._note_ai_failure(RuntimeError("incomplete chunked read")) for _ in range(6)]
+    assert delays == [2.0, 4.0, 8.0, 16.0, 20.0, 20.0]
+    assert e._ai_fail_count == 6
+    assert "第 6 次" in e.error and "放回队列" in e.error and "20 秒后重试" in e.error
+
+
+def test_worker_loop_requeues_failed_analysis_then_clears_after_success(live):
+    """分析抛异常：任务留在队列里，退避后重试；成功后计数清零、错误提示清掉。"""
+    import threading
+    e = live
+    e._context_lock = threading.RLock()
+    e._market_lock = threading.RLock()
+    e._stop_event = threading.Event()
+    e._worker_wakeup = threading.Event()
+    e._activate_context = lambda: None
+    e._ai_fail_count = 0
+    e.error = ""
+    waits = []
+    e._stop_event.wait = lambda timeout=None: waits.append(timeout)
+    calls = []
+
+    def step():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("incomplete chunked read")
+        e._stop_event.is_set = lambda: True
+        return 0.5
+
+    e._worker_step = step
+    e._worker_loop()
+    assert waits == [2.0]                     # 失败后退避 2 秒
+    assert len(calls) == 2                    # 之后重试了一次（任务没丢）
+    assert e._ai_fail_count == 0 and e.error == ""

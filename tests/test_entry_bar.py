@@ -181,3 +181,35 @@ def test_feed_retry_after_ai_failure_does_not_duplicate_bars():
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_skip_replan_failure_is_retried_on_same_bar():
+    """跳过结束要重新判区间时 AI 失败：任务不能丢，重喂同一根要重做规划。"""
+    class FlakyPlan:
+        def __init__(self):
+            self.plan_calls = 0
+
+        def plan(self, _):
+            self.plan_calls += 1
+            if self.plan_calls == 1:
+                return E.ZonePlan("震荡区间", 100, 90, skip=1)
+            if self.plan_calls == 2:
+                raise RuntimeError("stream broken")
+            return E.ZonePlan("震荡区间", 100, 90)
+
+        def decide(self, _, __):
+            return E.BarDecision("hold")
+
+    df = pd.DataFrame([(99, 100, 98, 99)] * 4, columns=["open", "high", "low", "close"])
+    df["time"] = [0, 900, 1800, 2700]
+    df["atr"] = 1.0
+    dec = FlakyPlan()
+    runner = E.EpisodeRunner(dec, "skip-retry", use_ticks=False)
+    runner.begin(df, 0)
+    assert runner.skip_left == 1 and not runner.active
+    with pytest.raises(RuntimeError):
+        runner.feed(df, 1)
+    assert runner.skip_left == 1            # 规划失败：跳过计数没被吃掉，任务还在
+    runner.feed(df, 1)                      # 重喂同一根 → 重新规划成功
+    assert runner.plan.skip == 0 and runner.active
+    assert runner.skip_left == 0
