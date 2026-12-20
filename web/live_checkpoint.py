@@ -12,6 +12,11 @@ from sim.engine import Episode, EpisodeState, ExecutionCosts, Order, Position, Z
 
 FIELDS = ('episode_id', 'done', 'skip_events', 'skip_count', 'skip_left', 'active',
           'i0', 'step', 'rezone_count', 'engaged', 'atr', 'upper_band', 'lower_band', '_bars')
+# 增量对话状态一起落盘：重启后能接着上一段上下文，而不是从全新请求开始。
+AI_FIELDS = ('around_time', 'last_cycle', 'usage',
+             '_convo', '_convo_ready', '_convo_system', '_convo_cycle', '_convo_cards',
+             '_convo_bars', '_last_bar_time', '_last_h1_time',
+             '_last_extra', '_last_pivots', '_last_state')
 
 
 def write(path, data):
@@ -37,7 +42,7 @@ def snapshot(engine):
                 order_window=engine._order_window,
                 intrabar_fill=getattr(engine, '_intrabar_fill', None),
                 last_action=engine._last_action_time,
-                ai={k: getattr(engine.ai, k) for k in ('around_time', 'last_cycle', 'usage')},
+                ai={k: getattr(engine.ai, k) for k in AI_FIELDS},
                 runner={k: getattr(r, k) for k in FIELDS}, costs=asdict(r.costs),
                 plan=asdict(r.plan), state=asdict(r.state), ep=asdict(r.ep) if r.ep else None,
                 reviews=[[offset, indices[id(step)], asdict(before), asdict(after)]
@@ -86,8 +91,17 @@ def restore(engine, path, fresh):
         raise ValueError('模拟局编号不一致')
     r._reviews = [(offset, r.ep.steps[n], _state(before), _state(after))
                   for offset, n, before, after in data['reviews']]
-    for k in ('around_time', 'last_cycle', 'usage'):
-        setattr(engine.ai, k, data['ai'][k])
+    for k in AI_FIELDS:
+        # 老存档只有 around_time/last_cycle/usage，其余字段保留 AIDecider 的默认值，
+        # 下一根会自动走完整上下文。
+        if k in data['ai']:
+            setattr(engine.ai, k, data['ai'][k])
+    # 直接复用存档里的卡片块，重启后第一根不用重新选卡，也不会因为行情快照不同
+    # 把卡片前缀换掉导致缓存 miss。
+    if data['ai'].get('_convo_cards'):
+        engine.ai._cards_text = data['ai']['_convo_cards']
+        engine.ai._cards_cycle = data['ai'].get('_convo_cycle')
+        engine.ai._cards_age = 0
     if r.ep:
         engine.ai.last_trace = next((s['extra']['trace'] for s in reversed(r.ep.steps)
                                      if (s.get('extra') or {}).get('trace')), None)

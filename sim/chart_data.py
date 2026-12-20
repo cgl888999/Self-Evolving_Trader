@@ -21,10 +21,10 @@ def _chart_data(df, ep) -> dict:
                 "c": v(r["close"]), "ema20": v(r.get("ema20"))}
     m15_bars = [pack(r, idx) for idx, (_, r) in zip(m15.index, m15.iterrows())]
     # H1：覆盖这段 M15 的时间范围（只取已收盘的，画图用全程不算未来函数因为是回放展示）
-    end_time = int(df.iloc[hi - 1]["time"]) + 900
+    end_time = int(df.iloc[hi - 1]["time"]) + C.BASE_TF_SEC
     h1 = D.h1_closed_before(end_time, 200)
     start_t = int(m15.iloc[0]["time"])
-    h1 = h1[h1["time"] >= start_t - 3600 * 10]
+    h1 = h1[h1["time"] >= start_t - C.HIGH_TF_SEC * 10]
     h1_bars = [{"t": int(r["time"]), "o": round(float(r["open"]), 3),
                 "h": round(float(r["high"]), 3), "l": round(float(r["low"]), 3),
                 "c": round(float(r["close"]), 3),

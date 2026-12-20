@@ -55,7 +55,7 @@ def test_restart_pending_position_partial_exit_and_finalize(market):
     assert e.runner.episode_id == eid and e.runner.state.position.half_closed
     assert e.runner.state.position.realized_R == .5
     assert e.runner._reviews[0][1] is e.runner.ep.steps[1]
-    append(111, 98, 110)
+    append(111, 101, 110)
     e = boot()
     e._worker_step()
     assert e.runner.done and e.runner.ep.result_R == 1.5
@@ -100,3 +100,28 @@ def test_gap_and_corruption_do_not_overwrite_original(market):
     with pytest.raises(RuntimeError, match='恢复原模拟局失败'):
         boot()
     assert e._checkpoint_path.read_bytes() == b'bad'
+
+
+def test_incremental_conversation_roundtrip(market):
+    """重启后增量对话要接上，而不是从全新请求开始。"""
+    e, boot, append, rows = market
+    e.ai._convo = [{"role": "user", "content": "CARD"},
+                   {"role": "assistant", "content": '{"action":"hold"}'}]
+    e.ai._convo_ready = True
+    e.ai._convo_system = "system"
+    e.ai._convo_cycle = "震荡区间"
+    e.ai._convo_cards = "CARD"
+    e.ai._convo_bars = 2
+    e.ai._last_bar_time = int(e.m15["time"].iloc[-1])
+    e.ai._last_h1_time = None
+    e.ai._last_extra = ""
+    e.ai._last_pivots = ""
+    e.ai._last_state = "空仓，无挂单。"
+    e._save_active()
+
+    e2 = boot()
+    assert e2.ai._convo == e.ai._convo
+    assert e2.ai._convo_ready is True
+    assert e2.ai._convo_cards == "CARD"
+    assert e2.ai._convo_bars == 2
+    assert e2.ai._cards_text == "CARD"      # 重启后直接复用卡片块，保住缓存前缀

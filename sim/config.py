@@ -123,6 +123,16 @@ MAX_SKIP = 5                    # 一局最多跳几次，超过则作废
 CARDS_PER_SIDE = 30            # 发卡：盈利最多30 + 亏损最多30（不随机抽，发现有的）
 CARD_WIN_R = 0.0                # R > 这个值 = 赢卡
 CARD_LOSS_R = 0.0              # R < 这个值 = 亏卡（R==0 不发）
+CARDS_CROSS_SYMBOL = True       # 经验卡是通用卡：所有会话共用同一卡池，选卡不看品种/周期；关掉才按品种+周期严格隔离
+CARD_REFRESH_BARS = 120         # 卡片冻结多少根再重选；大于一局最大根数 = 整局冻结，新局再选（0=每根重选）
+CARD_PROMPT_BARS = 0            # 发给模型的每段 K 线根数；0 = 不截断，发完整 CARD_RAW_BARS
+CARD_PROMPT_REASON = 0          # 理由截断字数；0 = 不截断
+CARD_PROMPT_AFTER = 0           # “之后发生”截断字数；0 = 不截断
+
+# 提示词增量模式：一局内把完整卡片和起始行情只发一次，之后每根只追加新数据。
+# 前缀保持不变，DeepSeek 的前缀缓存可以覆盖卡片和全部历史；卡片内容不压缩、不摘要。
+PROMPT_DELTA_MODE = True
+PROMPT_DELTA_RESET_BARS = 10   # 每多少根决策重置一次完整上下文（实测 152k token，20 根历史可能接近上限，先用 10）
 COMPRESS_TRIGGER = 45          # 某周期盈利卡或亏损卡攒到这个数 -> 压缩一次
 COMPRESS_KEEP = 30            # 压缩后每侧留几张（让 AI 选）
 OVERLAP_EXCLUDE_DAYS = 0        # 0 = 关闭时间窗口排除；>0 时排除与当前局前后各 N 天重叠的卡

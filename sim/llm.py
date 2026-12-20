@@ -199,17 +199,57 @@ def _stream_chat(payload, base, sink, diagnostics=None):
     return "".join(content), usage
 
 
+def _messages(system: str, user: str, stable_user: str = "",
+              history: list[dict] | None = None) -> list[dict]:
+    """system + 历史消息 + 可选的稳定前缀消息 + 动态 user。
+
+    history 是同一局之前的 user/assistant 消息（含经验卡）；按原样放在最前面，
+    使每次请求都是上一次的超集，前缀缓存才能覆盖整段历史。
+    stable_user 用在没有 history 的场景（例如回测/简单调用）。
+    """
+    messages = [{"role": "system", "content": system}]
+    if history:
+        messages.extend(dict(m) for m in history)
+    elif stable_user:
+        messages.append({"role": "user", "content": stable_user})
+    if user:
+        messages.append({"role": "user", "content": user})
+    return messages
+
+
+def cache_tokens(usage: dict) -> tuple[int, int]:
+    """从各家 usage 里取（缓存命中, 未命中）的输入 token 数，取不到返回 (0, 0)。
+
+    DeepSeek: prompt_cache_hit_tokens / prompt_cache_miss_tokens
+    OpenAI:   prompt_tokens_details.cached_tokens
+    Anthropic/兼容层: cache_read_input_tokens
+    """
+    usage = usage or {}
+    details = usage.get("prompt_tokens_details") or {}
+    hit = usage.get("prompt_cache_hit_tokens")
+    if hit is None:
+        hit = details.get("cached_tokens")
+    if hit is None:
+        hit = usage.get("cache_read_input_tokens")
+    miss = usage.get("prompt_cache_miss_tokens")
+    total = usage.get("prompt_tokens")
+    if miss is None and total is not None and hit is not None:
+        miss = max(0, int(total) - int(hit))
+    try:
+        return int(hit or 0), int(miss or 0)
+    except (TypeError, ValueError):
+        return 0, 0
+
+
 def chat(system: str, user: str, max_tokens: int | None = 2048,
          temperature: float = 0.7, reasoning_effort: str = "low",
          retries: int = 3, *, diagnostics: dict | None = None,
-         candidate_parser=None) -> tuple[str, dict]:
+         candidate_parser=None, stable_user: str = "",
+         history: list[dict] | None = None) -> tuple[str, dict]:
     """发一次对话，返回 (正文文本, usage)。失败按状态码重试。"""
     payload = {
         "model": _model(),
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
+        "messages": _messages(system, user, stable_user, history),
         "temperature": temperature,
         "reasoning_effort": reasoning_effort,
     }
@@ -282,14 +322,15 @@ STREAM_SINK = None
 def chat_stream(system: str, user: str, max_tokens: int | None = 2048,
                 temperature: float = 0.3, reasoning_effort: str = "low",
                 on_piece=None, *, diagnostics: dict | None = None,
-                candidate_parser=None) -> tuple[str, dict]:
+                candidate_parser=None, stable_user: str = "",
+                history: list[dict] | None = None) -> tuple[str, dict]:
     """流式对话：边收边把片段喂给 on_piece(piece, kind)。返回 (正文, usage)。
     正文只取 content（思考只用于展示）。失败抛异常由上层兜底。"""
     import json as _json
     sink = on_piece or STREAM_SINK
     payload = {
         "model": _model(),
-        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        "messages": _messages(system, user, stable_user, history),
         "temperature": temperature,
         "reasoning_effort": reasoning_effort, "stream": True,
         "stream_options": {"include_usage": True},

@@ -985,6 +985,13 @@ class LiveEngine:
             return None
         if not any(getattr(previous_position, f) != getattr(pos, f) for f in ("sl", "tp1", "tp2")):
             return None
+        # TP1 触发时程序自动把剩半仓止损移到入场价（保本）：半仓止盈那条消息里已经写了新止损，
+        # 不再额外推一条"修改止盈止损"，避免同一步发两条重复通知。
+        if (pos.half_closed and not previous_position.half_closed
+                and pos.sl == pos.entry
+                and pos.tp1 == previous_position.tp1
+                and pos.tp2 == previous_position.tp2):
+            return None
         last_step = r.ep.steps[-1] if (r.ep and r.ep.steps) else {}
         decision = last_step.get("decision") or {}
         reason = (decision.get("reason") or "") if decision.get("action") == "modify" else ""
@@ -1540,6 +1547,8 @@ class LiveEngine:
         d["symbol"] = self.symbol
         d["meta"] = {"model": "ai", "calls": self.ai.usage["calls"] if self.ai else 0,
                      "prompt_tokens": self.ai.usage["prompt"] if self.ai else 0,
+                     "cache_hit": self.ai.usage.get("cache_hit", 0) if self.ai else 0,
+                     "cache_miss": self.ai.usage.get("cache_miss", 0) if self.ai else 0,
                      "source": f"{self.source}_live", "symbol": self.symbol, "interval": self.interval}
         try:
             d["meta"]["chart"] = _chart_data(df, ep)
@@ -1724,7 +1733,9 @@ class LiveEngine:
                        "phase": r.phase if r else "planning",
                        "skip_left": r.skip_left if r else 0,
                         "queue": len(self.queue),
-                        "recovering": sum(j <= self._offline_end for j in self.queue)},
+                        "recovering": sum(j <= self._offline_end for j in self.queue),
+                        "cache_hit": (self.ai.usage.get("cache_hit", 0) if self.ai else 0),
+                        "cache_miss": (self.ai.usage.get("cache_miss", 0) if self.ai else 0)},
                 "episode": {"id": r.episode_id if r else None,
                             "restored": bool(r and r.episode_id == self._restored_id),
                             "start_t": r.ep.real_time_start if r and r.ep else None},

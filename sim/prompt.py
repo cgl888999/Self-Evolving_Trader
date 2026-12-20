@@ -232,19 +232,69 @@ def _read_seed(name: str) -> str:
     return p.read_text(encoding="utf-8") if p.exists() else ""
 
 
+_CORE_SEED_FILES = ("00_人设与思维.txt", "01_逐棒检查单.txt", "02_EMA20用法.txt")
+_CYCLE_SEED_FILES = ("cycle_极速上涨.txt", "cycle_极速下跌.txt",
+                     "cycle_上涨通道.txt", "cycle_下跌通道.txt", "cycle_震荡区间.txt")
+_SEED_REF_LINE = "【参考资料，不是规则。可以不用。】"
+
+_SEED_HEADER = "【交易资料（先通读；包含交易思维、逐棒检查单、EMA20 用法和五类周期文档）】\n"
+_CORE_HEADER = "\n【交易思维与逐棒检查单（每次决策按这个流程执行，不是可选参考）】\n"
+_CYCLE_HEADER = ("\n【五类周期文档（判断当前市场周期时参考，不硬套；"
+                 "和当前行情不符时按你自己的判断来）】\n")
+_RULES_HEADER = "\n\n【本次决策规则（必须执行）】\n"
+
+
 @functools.lru_cache(maxsize=1)
-def all_seed() -> str:
-    """把 seed 目录下所有资料拼成一段，每次决策都整体给模型。
-    顺序：人设 -> 逐棒检查单 -> 五个周期文件。"""
-    order = ["00_人设与思维.txt", "01_逐棒检查单.txt", "02_EMA20用法.txt",
-             "cycle_极速上涨.txt", "cycle_极速下跌.txt",
-             "cycle_上涨通道.txt", "cycle_下跌通道.txt", "cycle_震荡区间.txt"]
+def core_seed() -> str:
+    """人设、逐棒检查单、EMA20 用法：属于交易流程，要照着执行。
+
+    这三份文件自带的“参考资料，不是规则，可以不用”一句在这里去掉，避免和上面的
+    分组标题冲突（五类周期文档仍保留该句，它们才是参考）。
+    """
     parts = []
-    for name in order:
+    for name in _CORE_SEED_FILES:
+        txt = _read_seed(name)
+        if txt.startswith(_SEED_REF_LINE):
+            txt = txt[len(_SEED_REF_LINE):].lstrip("\n")
+        if txt:
+            parts.append(f"===== {name} =====\n{txt}")
+    return "\n\n".join(parts)
+
+
+@functools.lru_cache(maxsize=1)
+def cycle_docs() -> str:
+    """五类周期文档：判断周期时查阅，属于参考而不是硬规则。"""
+    parts = []
+    for name in _CYCLE_SEED_FILES:
         txt = _read_seed(name)
         if txt:
             parts.append(f"===== {name} =====\n{txt}")
     return "\n\n".join(parts)
+
+
+@functools.lru_cache(maxsize=1)
+def all_seed() -> str:
+    """兼容旧接口：核心流程 + 五类周期文档。"""
+    return "\n\n".join(p for p in (core_seed(), cycle_docs()) if p)
+
+
+def _seed_prefix() -> str:
+    """system 的稳定前缀：先资料（核心流程要执行，周期文档仅参考），最后才是规则。
+
+    前缀缓存按字节从开头匹配，所以这段必须在所有阶段/周期/品种之间完全一致；
+    MIN_TP1_ATR、周期名等可变内容放在 _RULES_HEADER 之后。
+    """
+    return (_SEED_HEADER + _CORE_HEADER + core_seed()
+            + _CYCLE_HEADER + cycle_docs())
+
+
+def _system_with_seed(rules: str) -> str:
+    """system 固定排成「资料(seed) 在前 + 本次决策规则在后」。
+
+    规则放最后是为了让指令贴近输出、注意力更高；同时 seed 成为所有阶段、所有周期、
+    所有品种共用的缓存前缀，改设置或换周期都不会冲掉它。
+    """
+    return _seed_prefix() + _RULES_HEADER + rules
 
 
 def persona_and_checklist() -> str:
@@ -300,13 +350,13 @@ def h1_text(m15_close_time: int, *, include_flow: bool = True) -> str:
 # ---------- 阶段一：开局 plan ----------
 
 PLAN_SYSTEM = """你是价格行为交易分析师。下面给你两个周期的 K 线（已隐藏日期和品种）：
-大周期 H1（已收盘，定大方向）和当前周期 M15（找入场）。每根给了：序号 开 高 低 收 ema20 量（若开启订单流且数据源提供，末尾会附 净量 cvd）。
+大周期（已收盘，定大方向）和当前周期（找入场）。每根给了：序号 开 高 低 收 ema20 量（若开启订单流且数据源提供，末尾会附 净量 cvd）。
 ema20 是20根指数均线（只用该根及之前的收盘价算，无未来信息）。
 量 是这根 K 线的成交量，只用来和前后几根比大小（放量/缩量），不同品种单位不同，不要看绝对数。
 净量 是主动买量减主动卖量（Δ），cvd 是当前窗口内净量的累计曲线，用于辅助观察主动买卖动能及价量背离。
-先看 H1 定大方向（多头/空头/震荡），再看 M15 的具体结构。
+先看大周期定大方向（多头/空头/震荡），再看当前周期的具体结构。
 价格行为里 20EMA 很重要：强趋势里价格常沿 20EMA 走、回调到 20EMA 附近；震荡里价格在 20EMA 两侧反复穿越、均线走平。
-你的任务：判断当前 M15 的市场周期，并给出上下两个关键价格（上方阻力、下方支撑）。
+你的任务：判断当前市场周期，并给出上下两个关键价格（上方阻力、下方支撑）。
 市场周期只能是这五个之一：极速上涨、极速下跌、上涨通道、下跌通道、震荡区间。
 
 重要：上方阻力和下方支撑之间的距离，至少要有 {MIN_TP1_ATR} 个 ATR 宽。
@@ -317,20 +367,19 @@ ema20 是20根指数均线（只用该根及之前的收盘价算，无未来信
 就不要硬给交易区间。此时把 skip 设为你想跳过的 K 线根数（5 到 50 之间），程序会快进这么多根，再让你重新判断。
 有清晰的支撑阻力、值得等机会时，skip 填 0。
 
-下面的资料和例子都只是参考，不是规则。你可以不照做。
-如果你看到的行情和资料不一样，按你自己的判断来。
+上面的五类周期文档和历史例子是参考，不是硬规则，可以不照做；
+但人设、逐棒检查单和 EMA20 用法要按流程执行。如果你看到的行情和资料不一样，按你自己的判断来。
 
 只输出一个 JSON，不要任何别的文字：
-{"cycle":"五选一","upper":上方价(数字),"lower":下方价(数字),"skip":0或要跳过的根数,"reason":"为什么，一两句，说清大周期H1方向、是否跳过及原因"}
+{"cycle":"五选一","upper":上方价(数字),"lower":下方价(数字),"skip":0或要跳过的根数,"reason":"为什么，一两句，说清大周期方向、是否跳过及原因"}
 """
 
 
 def build_plan_prompt(warmup: pd.DataFrame, min_gap: float = 0.0,
                       atr: float = 0.0, extra: str = "", *, include_flow: bool = True) -> tuple[str, str]:
     base, high = C.BASE_TF_LABEL, C.HIGH_TF_LABEL
-    system = (PLAN_SYSTEM.replace("H1", high).replace("M15", base)
-              .replace("{MIN_TP1_ATR}", f"{C.MIN_TP1_ATR:g}")
-              + "\n\n【全部参考资料（五个周期都在里面，自己判断是哪个）】\n" + all_seed())
+    system = _system_with_seed(
+        PLAN_SYSTEM.replace("{MIN_TP1_ATR}", f"{C.MIN_TP1_ATR:g}"))
     m15_close = int(warmup["time"].iloc[-1]) + C.BASE_TF_SEC
     h1 = h1_text(m15_close, include_flow=include_flow)
     parts = []
@@ -354,11 +403,11 @@ def build_plan_prompt(warmup: pd.DataFrame, min_gap: float = 0.0,
 # ---------- 阶段二：逐根 decide ----------
 
 DECIDE_SYSTEM = """你是价格行为交易分析师，正在逐根 K 线做决策。日期和品种已隐藏。
-给你两个周期：大周期 H1（已收盘，定大方向）和当前周期 M15（逐根决策）。每根给了：序号 开 高 低 收 ema20 量（若开启订单流且数据源提供，末尾会附 净量 cvd）。
+给你两个周期：大周期（已收盘，定大方向）和当前周期（逐根决策）。每根给了：序号 开 高 低 收 ema20 量（若开启订单流且数据源提供，末尾会附 净量 cvd）。
 ema20 是20根指数均线（只用该根及之前的收盘价算，无未来信息）。
 量 是这根 K 线的成交量，只用来和前后几根比大小（放量/缩量），不同品种单位不同，不要看绝对数。
 净量（Δ=主动买量−主动卖量）和 cvd（当前窗口内净量累计值）用于辅助观察主动买卖动能与 CVD 背离，不同品种绝对单位不同，只看同窗口内高低点相对变化和斜率。
-先用 H1 看大方向，再在 M15 上顺大方向找入场；结合 20EMA 看（收盘在均线哪一侧、是否回踩均线、均线斜率）。
+先用大周期看大方向，再在当前周期上顺大方向找入场；结合 20EMA 看（收盘在均线哪一侧、是否回踩均线、均线斜率）。
 价格已经碰到你标的支撑或阻力区，现在每根新 K 线你都要做一个决策。
 
 你能选的动作（action）只有这些：
@@ -370,8 +419,8 @@ ema20 是20根指数均线（只用该根及之前的收盘价算，无未来信
 
 新开仓订单类型偏好（仅针对空仓开新单；持仓期间的反向平仓触发单不受此限）：
 - 趋势周期（极速上涨、极速下跌、上涨通道、下跌通道）：尽量多用突破单（place_stop），等价格顺势突破信号棒高/低点或关键结构确认再成交；尽量少用限价单（place_limit），不要为了拿更好价格或照搬参考资料里的“回调/均线挂限价”而逆势接单，没有清晰突破信号宁可 hold。
-- 震荡区间：区间内部尽量别追突破单；只有当边界清晰、阻力/支撑防守有效且不易被突破时，才在区间下沿用限价单接多、上沿接空。如果你判断当前震荡区间容易被突破（容易打止损）——例如边界已被反复测试、价格贴边蓄力不回落、高低点单边挤压逼近边界、强趋势棒饱满收在边界缺少长影线拒绝、或大周期 H1 强单边顺推该边界——就不要挂限价单，改为 hold 观望，或等真突破确认/回踩后再用突破单（place_stop）顺势做。
-- 若下方参考资料里的挂单习惯与以上开仓偏好冲突，以以上偏好为准；如果你破例在趋势里用限价单，或在震荡里挂限价单，必须在 reason 里说明原因（为何不用突破单 / 为何判断边界不易被突破）。
+- 震荡区间：区间内部尽量别追突破单；只有当边界清晰、阻力/支撑防守有效且不易被突破时，才在区间下沿用限价单接多、上沿接空。如果你判断当前震荡区间容易被突破（容易打止损）——例如边界已被反复测试、价格贴边蓄力不回落、高低点单边挤压逼近边界、强趋势棒饱满收在边界缺少长影线拒绝、或大周期强单边顺推该边界——就不要挂限价单，改为 hold 观望，或等真突破确认/回踩后再用突破单（place_stop）顺势做。
+- 若上方五类周期文档里的挂单习惯与以上开仓偏好冲突，以以上偏好为准；如果你破例在趋势里用限价单，或在震荡里挂限价单，必须在 reason 里说明原因（为何不用突破单 / 为何判断边界不易被突破）。
 
 CVD 背离自主判断参考（仅当下方 K 线提供 净量/cvd 时结合价格行为自主判断，不是死规则）：
 - 看涨底背离：价格创阶段新低（含下影线）但对应 cvd 未同步创新低、反而抬高或净量明显转正，往往说明下方卖压衰竭、存在被动买盘承接。此环境下慎继续顺旧跌势挂空或追空；若当前已有未成交空单且出现止跌或反抽迹象，应优先评估 cancel 撤掉空单。
@@ -380,17 +429,17 @@ CVD 背离自主判断参考（仅当下方 K 线提供 净量/cvd 时结合价�
 
 注意：你不能主动市价平仓。有持仓时，出场靠止盈(tp1/tp2)、止损、反向平仓触发单、或到时间自动平仓。
 持仓期间若给出反向挂单（如持多单时下空单 place_stop/place_limit，或持空单时下多单），系统会自动将其转为当前持仓的反向平仓触发单：价格触及该挂单价即直接平仓结束本局，不会反手开新仓；也可以 cancel 撤掉该平仓挂单。
-成交后原止损永久锁定，不得通过 modify 移动、保本或追踪。即使历史案例做过，也不能照做。
+成交后止损由程序管理：你不能通过 modify 移动、保本或追踪止损；TP1 触发平半仓时，程序会自动把剩余半仓的止损移到入场价（保本），之后不再移动。即使历史案例做过，也不能自己照做。
 多单新目标必须高于该目标当前价，空单必须低于该目标当前价；TP1 不得比 TP2 更远。
 TP1 平半仓后只能延伸 TP2。没有更远且合理的结构目标就 hold，禁止拉近止盈。
 
 持仓管理纪律（严控反向平仓、延伸止盈与反复挂撤）：
 - 严控持仓反向平仓单（特别是反向限价单）：
   1. 明确禁止用反向平仓单变相“拉近止盈”或“微利保本”。
-  2. 已平半仓（TP1 已落袋）且大周期 H1 趋势结构未反转时，默认 hold 扛原止损去博 TP2，容忍当前周期 M15 的正常两腿回调以及短时跌破/站上 M15 EMA20。
-  3. 禁止在反弹/回踩的第一道均线或小阻力/小支撑位（如 M15 EMA20）挂微利反向限价平仓单（价格重回均线顺势一侧往往是趋势恢复的起点，不是离场点）；真需要防守离场，必须等大周期 H1 结构真正破坏或关键波段高低点失守，并优先使用跌破/突破关键结构的反向突破单（place_stop），而非贴着现价的限价单。
+  2. 已平半仓（TP1 已落袋）且大周期趋势结构未反转时，默认 hold 扛保本止损（已移到入场价）去博 TP2，容忍当前周期的正常两腿回调以及短时跌破/站上当前周期 EMA20。
+  3. 禁止在反弹/回踩的第一道均线或小阻力/小支撑位（如当前周期 EMA20）挂微利反向限价平仓单（价格重回均线顺势一侧往往是趋势恢复的起点，不是离场点）；真需要防守离场，必须等大周期结构真正破坏或关键波段高低点失守，并优先使用跌破/突破关键结构的反向突破单（place_stop），而非贴着现价的限价单。
 - 收紧 modify 延伸 TP2 的时机：
-  只有在价格顺势推进、接近原 TP2 且动能强劲时，才允许向下一个真实可达的结构位延伸 TP2；价格处于回调阶段或跌破/失守当前周期 M15 EMA20 期间，禁止盲目把 TP2 拉远（避免目标脱离结构而诱发后续恐慌提前平仓）。
+  只有在价格顺势推进、接近原 TP2 且动能强劲时，才允许向下一个真实可达的结构位延伸 TP2；价格处于回调阶段或跌破/失守当前周期 EMA20 期间，禁止盲目把 TP2 拉远（避免目标脱离结构而诱发后续恐慌提前平仓）。
 - 减少反复挂撤：
   持仓时不要因为单根 K 线的小背离、小十字星或轻微停顿就匆忙挂平仓单，下一两根又推翻撤单；没有明确的趋势结构破坏信号时优先 hold。
 
@@ -421,7 +470,8 @@ TP1 平半仓后只能延伸 TP2。没有更远且合理的结构目标就 hold�
 突破原阻力就把 upper 上移。这两个价位只用来更新页面上的参考区间，不会动你已有的挂单或持仓。
 upper 与 lower 的距离至少要 {MIN_TP1_ATR} 个 ATR（太窄的区间不会被采用，会保持上一根）。
 
-下面的资料和过去的例子都只是参考，不是规则。你可以不照做，按你自己对这段行情的判断来。
+上面的五类周期文档和历史案例是参考，不是硬规则，可以不照做；
+但人设、逐棒检查单和 EMA20 用法要按流程执行。按你自己对这段行情的判断来。
 在 reason 里写清楚：你参考了什么，或者为什么没参考。
 
 只输出一个 JSON，不要任何别的文字：
@@ -431,22 +481,125 @@ modify 时 entry 和 sl 必须填 0，只填要延伸的 tp1 或 tp2 的新价�
 """
 
 
+def decide_system() -> str:
+    """逐根决策的 system（seed + 规则），周期/参数替换后逐字稳定，可作缓存前缀。"""
+    base, high = C.BASE_TF_LABEL, C.HIGH_TF_LABEL
+    return _system_with_seed(
+        DECIDE_SYSTEM.replace("{MIN_TP1_ATR}", f"{C.MIN_TP1_ATR:g}"))
+
+
+CARDS_BLOCK_HEADER = ("【历史案例：按动作相对不动的模拟净差评估，不把整局盈亏归给单步。"
+                      "旧例贡献未知；各步净差不可相加，也不保证重现。】\n")
+
+
+def cards_text_block(cards_text: str) -> str:
+    """把经验卡包装成独立的稳定消息（内容原样，不摘要、不压缩）。"""
+    return (CARDS_BLOCK_HEADER + cards_text) if cards_text else ""
+
+
+def h1_frame(m15_close_time: int) -> pd.DataFrame:
+    """当前决策可见的、已收盘的大周期 K 线。"""
+    return D.h1_closed_before(m15_close_time, C.H1_CONTEXT_BARS)
+
+
+def h1_last_time(m15_close_time: int) -> int | None:
+    h = h1_frame(m15_close_time)
+    return int(h["time"].iloc[-1]) if len(h) else None
+
+
+def _tail_lines(text: str, n: int) -> str:
+    """保留表头 + 最后 n 行（在完整窗口上算完 CVD/列对齐后再裁）。"""
+    lines = text.splitlines()
+    if not lines:
+        return ""
+    n = max(1, n)
+    return "\n".join([lines[0]] + lines[-n:])
+
+
+def bars_delta_text(df: pd.DataFrame, since_time: int | None, *,
+                    include_flow: bool = True) -> tuple[str, int | None]:
+    """只发 since_time 之后的新 K 线；CVD 仍在完整窗口上算，避免增量段归零。"""
+    if df is None or len(df) == 0:
+        return "", since_time
+    seg = df if since_time is None else df[df["time"] > since_time]
+    if len(seg) == 0:                 # 同一根重复决策：仍把最新一根带上
+        seg = df.tail(1)
+    full = _bars_core(df, include_flow=include_flow)
+    return _tail_lines(full, len(seg)), int(df["time"].iloc[-1])
+
+
+def h1_delta_text(m15_close_time: int, since_time: int | None, *,
+                  include_flow: bool = True) -> tuple[str, int | None]:
+    h = h1_frame(m15_close_time)
+    if len(h) == 0:
+        return "", since_time
+    seg = h if since_time is None else h[h["time"] > since_time]
+    if len(seg) == 0:
+        return "", since_time
+    full = _bars_core(h, include_flow=include_flow)
+    return _tail_lines(full, len(seg)), int(h["time"].iloc[-1])
+
+
+def build_decide_delta(ctx: pd.DataFrame, state_text: str, min_tp1_pts: float = 0.0,
+                       atr: float = 0.0, extra: str = "", *,
+                       since_time: int | None = None, h1_since_time: int | None = None,
+                       bar_no: int | None = None, pivots_text: str | None = None,
+                       extra_repeat: bool = False, pivots_repeat: bool = False,
+                       state_repeat: bool = False,
+                       include_flow: bool = True) -> tuple[str, int | None, int | None]:
+    """增量决策消息：只发新 K 线/新 H1/状态变化，经验卡和较早走势靠上文。
+
+    辅助数据、CVD 波段、持仓状态和上一根完全相同的时候只写“同前”，不再重复发，
+    进一步减少每根新增的 token。返回 (user 文本, 新的 last_bar_time, 新的 last_h1_time)。
+    """
+    base, high = C.BASE_TF_LABEL, C.HIGH_TF_LABEL
+    m15_close = int(ctx["time"].iloc[-1]) + C.BASE_TF_SEC
+    h1_txt, new_h1 = h1_delta_text(m15_close, h1_since_time, include_flow=include_flow)
+    bar_txt, new_t = bars_delta_text(ctx, since_time, include_flow=include_flow)
+    step = f"第{bar_no}根" if bar_no else "新一根"
+    parts = [f"【续：{step}】经验卡和较早的 K 线都在上文，下面只列新增数据。"
+             f"决策要求、动作规则和 JSON 格式与上文相同。"]
+    if min_tp1_pts > 0:
+        parts.append(f"【硬性要求】若下单，TP1 距入场至少 {fmt_price(min_tp1_pts)} 点"
+                     f"（当前 ATR≈{fmt_price(atr)}，={C.MIN_TP1_ATR:g} 个 ATR）。不够会被打回重挑。")
+    if h1_txt:
+        parts.append(f"【新收盘的大周期 {high}】\n{h1_txt}")
+    parts.append(f"【{base} 新增 K 线（最后一条为最新）】\n{bar_txt}")
+    if state_repeat:
+        parts.append("【当前持仓/挂单状态】同前（没有变化）")
+    else:
+        parts.append("【当前持仓/挂单状态】\n" + state_text)
+    if extra_repeat:
+        if extra:
+            parts.append("【辅助数据】同前（与上一根相同）")
+    elif extra:
+        parts.append("【辅助数据（订单流/期权/挂单墙/成交量分布，参考，不是规则）】\n" + extra)
+    if include_flow:
+        if pivots_repeat:
+            if pivots_text:
+                parts.append("【当前周期近期波段与 CVD 对照】同前（与上一根相同）")
+        else:
+            pv_txt = pivots_text if pivots_text is not None else cvd_pivots_text(ctx, C.CONTEXT_BARS)
+            if pv_txt:
+                parts.append(f"【当前周期 {base} 近期波段与 CVD 对照（序号与上文 K 线一致，参考，不是规则）】\n" + pv_txt)
+    parts.append("只输出一个 JSON，不要任何别的文字。")
+    return "\n\n".join(parts), new_t, new_h1
+
+
 def build_decide_prompt(ctx: pd.DataFrame, state_text: str, cycle: str,
                         cards_text: str, min_tp1_pts: float = 0.0,
                         atr: float = 0.0, extra: str = "", *, include_flow: bool = True) -> tuple[str, str]:
     """每次把全部 seed 资料放进 system，让模型自己判周期。
     cycle 只用于选经验卡（卡仍按模型上一根报告的周期发）。"""
     base, high = C.BASE_TF_LABEL, C.HIGH_TF_LABEL
-    system = (DECIDE_SYSTEM.replace("H1", high).replace("M15", base)
-              .replace("{MIN_TP1_ATR}", f"{C.MIN_TP1_ATR:g}")
-              + "\n\n【全部参考资料（五个周期都在，自己判断当前是哪个）】\n" + all_seed())
+    system = decide_system()
     parts = []
     if min_tp1_pts > 0:
         # 程序已算好 TP1 最小点距，直接告诉 AI。
         parts.append(f"【硬性要求】若下单，TP1 距入场至少 {fmt_price(min_tp1_pts)} 点"
                      f"（当前 ATR≈{fmt_price(atr)}，={C.MIN_TP1_ATR:g} 个 ATR）。不够会被打回重挑。")
     if cards_text:
-        parts.append("【历史案例：按动作相对不动的模拟净差评估，不把整局盈亏归给单步。旧例贡献未知；各步净差不可相加，也不保证重现。】\n" + cards_text)
+        parts.append((CARDS_BLOCK_HEADER + cards_text).rstrip("\n"))
     m15_close = int(ctx["time"].iloc[-1]) + C.BASE_TF_SEC
     h1 = h1_text(m15_close, include_flow=include_flow)
     if h1:
@@ -468,7 +621,7 @@ def state_to_text(state) -> str:
         p = state.position
         text = (f"持仓: {p.side} 入场{fmt_price(p.entry)} 止损{fmt_price(p.sl)} "
                 f"tp1={fmt_price(p.tp1)} tp2={fmt_price(p.tp2)} "
-                f"{'(TP1已平半仓，止损锁定，只能延伸TP2)' if p.half_closed else '(止损锁定，只能延伸TP1或TP2)'}")
+                f"{'(TP1已平半仓，止损已移到入场价保本，只能延伸TP2)' if p.half_closed else '(止损锁定，TP1 平半仓后会自动移到入场价，只能延伸TP1或TP2)'}")
         if state.pending is not None and state.pending.side != p.side:
             o = state.pending
             text += (f"\n已挂反向平仓单: {o.kind} {o.side} 触发价{fmt_price(o.entry)}"

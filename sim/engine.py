@@ -100,6 +100,8 @@ class Position:
     initial_risk: float = 0.0   # 入场风险，延伸目标不改变 R 的分母
     tp1_t: int | None = None          # TP1 平半仓所在 K 线开盘时间戳
     tp1_settled_at: int | None = None # 盘中实时触发 TP1 平半仓的时间戳
+    pre_be_sl: float | None = None    # 保本（移到入场价）之前的原始止损，TP1 当根仍用它
+    be_armed_t: int | None = None     # 保本起始生效的 K 线开盘时间（TP1 所在那根）
 
 
 @dataclass
@@ -254,11 +256,18 @@ def _exit_hit(pos: Position, bar, bar_time: int, *, use_ticks: bool = True,
     # - 反向突破单（stop）与止损同侧：更靠近现价的那一个先触发；
     # - 反向限价单（limit）与止盈同侧：更靠近现价的那一个先触发。
     sl_px, sl_outcome = pos.sl, "止损"
+    if (pos.half_closed and pos.pre_be_sl
+            and pos.be_armed_t is not None and bar_time is not None
+            and int(bar_time) == int(pos.be_armed_t)):
+        # 触发 TP1 的同一根 K 线：价格多半先经过入场价再冲到 TP1，
+        # 本根的极值可能出现在保本之前，所以本根仍按保本前的原止损判定，
+        # 保本止损从下一根 K 线起生效。
+        sl_px = pos.pre_be_sl
     rev_target_px = None
     if exit_order is not None and exit_order.side != pos.side:
         rev_px = _reverse_exit_price(exit_order, bar)
         if exit_order.kind == "stop":
-            if (buy and rev_px > pos.sl) or (not buy and rev_px < pos.sl):
+            if (buy and rev_px > sl_px) or (not buy and rev_px < sl_px):
                 sl_px, sl_outcome = rev_px, "反向平仓"
         else:
             rev_target_px = rev_px
@@ -297,8 +306,8 @@ def _exit_hit(pos: Position, bar, bar_time: int, *, use_ticks: bool = True,
         else:
             return False, None, ""
 
-    # 已平半仓（或本根刚平）：剩半仓不移保本,用保护侧（原止损/反向突破平仓）扛到目标侧（tp2/反向限价平仓）
-    # (回测: "扛原止损到tp2" 平均R最高 0.193 vs 现状保本 0.156)
+    # 已平半仓（或本根刚平）：剩半仓止损已移到入场价（保本），扛到目标侧（tp2/反向限价平仓）
+    # 注意本根刚触发 TP1 时 sl_px 仍是保本前的原止损（见函数开头），保本从下一根起生效。
     hit_sl = (lo <= sl_px) if buy else (hi >= sl_px)
     if pos.tp2 == pos.tp1:
         # tp2 等于 tp1：剩半仓也在 tp1 出，本根若已到 tp1 直接全平
@@ -324,7 +333,11 @@ def _exit_hit(pos: Position, bar, bar_time: int, *, use_ticks: bool = True,
 
 def _do_half_tp1(pos: Position, *, bar_time: int | None = None,
                  settled_at: int | None = None):
-    """tp1 平半仓：记 0.5 * rr1 的 R。剩半仓不移保本,仍用原始止损扛到 tp2。"""
+    """tp1 平半仓：记 0.5 * rr1 的 R，并把剩半仓的止损移到入场价（保本）。
+
+    保本从**下一根** K 线起生效：触发 TP1 的同一根里，价格通常先经过入场价再冲到 TP1，
+    用本根的 low/high 判保本会把剩半仓误杀（_exit_hit 里按 be_armed_t 判断）。
+    """
     risk = pos.initial_risk or abs(pos.entry - pos.sl)
     rr1 = abs(pos.tp1 - pos.entry) / risk if risk > 0 else 0.0
     pos.realized_R += 0.5 * rr1
@@ -333,7 +346,11 @@ def _do_half_tp1(pos: Position, *, bar_time: int | None = None,
         pos.tp1_t = int(bar_time)
     if settled_at is not None and pos.tp1_settled_at is None:
         pos.tp1_settled_at = int(settled_at)
-    # 止损保持不动（原始结构位止损）
+    # 剩半仓止损移到入场价（保本）；原止损留一份给 TP1 当根判定用
+    if pos.pre_be_sl is None:
+        pos.pre_be_sl = pos.sl
+        pos.be_armed_t = int(bar_time) if bar_time is not None else None
+    pos.sl = pos.entry
 
 
 def _which_first(pos: Position, bar_time: int, sl_price: float, tp_price: float) -> str:

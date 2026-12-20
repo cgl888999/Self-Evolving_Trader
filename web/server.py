@@ -16,7 +16,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from fastapi import FastAPI, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
@@ -56,6 +56,15 @@ async def _lifespan(_app):
 
 
 app = FastAPI(title="Self-Evolving Trader Live", lifespan=_lifespan)
+
+
+@app.middleware("http")
+async def _static_cache_headers(request: Request, call_next):
+    """静态资源每次都回源校验：改了 app.js/style.css 后页面刷新就生效，不吃旧缓存。"""
+    response = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 if C.MULTI_MARKET_ENABLED:
     from web.markets import MarketManager
     manager = MarketManager()
@@ -210,9 +219,25 @@ def _read(method, *args):
     return JSONResponse(data)
 
 
+def _asset_version() -> str:
+    """前端资源版本号：取 app.js/style.css 的修改时间，改完不用手动改 ?v=。"""
+    latest = 0
+    for name in ("app.js", "style.css"):
+        try:
+            latest = max(latest, int((STATIC / name).stat().st_mtime))
+        except OSError:
+            pass
+    return str(latest or 0)
+
+
 @app.get("/")
 def index():
-    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-store"})
+    try:
+        html = (STATIC / "index.html").read_text(encoding="utf-8")
+    except OSError:
+        return JSONResponse({"error": "index.html 缺失"}, status_code=500)
+    return HTMLResponse(html.replace("__ASSET_V__", _asset_version()),
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/state")

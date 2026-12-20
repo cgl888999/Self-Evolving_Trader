@@ -37,6 +37,8 @@ def test_extract_and_render(monkeypatch):
     assert modify['counterfactual']['delta_R'] == -.3 and not modify['market_context']
     assert K._split_win_loss(cards) == ([entry], [modify], [])
     assert entry['credit_R'] == 1.5 and modify['credit_R'] == -.3
+    for c in cards:                       # 实盘落卡时会带 symbol，这里补上以匹配会话隔离
+        c['symbol'] = 'BTCUSDT'
     monkeypatch.setattr(K, 'load_cards', lambda _: cards)
     text = K.make_provider()(CYCLE, None, CTX)
     assert '等待确认' in text and 'above_vah' in text and '-0.3R' in text
@@ -75,8 +77,9 @@ def test_ranking_legacy_and_time_guards(monkeypatch):
             card(4, CTX, now+500000), card(5, CTX, now-1), near, loss]
     monkeypatch.setattr(K, 'load_cards', lambda _: pool)
     # 时间窗排除已关闭：刚结束的卡也参与排序；结束时间在未来的卡仍然不发。
+    # 默认通用卡，不按品种优先；ETH 的卡按正常相似度参与排序。
     picked = K.pick_cards(CYCLE, now, CTX)
-    assert picked == [card(5, CTX, now-1), loss]
+    assert picked == [card(3, dict(CTX, symbol='ETHUSDT')), loss]
     assert card(4, CTX, now+500000) not in picked
     assert K.pick_cards(CYCLE, now) == [old, loss]
     assert similarity(features(CTX), features(CTX)) == 1
@@ -94,7 +97,8 @@ def test_raw_episode_stats_deduplicate_and_use_filled_entry():
 
 
 def test_cards_warn_when_price_scale_differs(monkeypatch):
-    """卡不做品种过滤（其它品种也要有经验用），但价位尺度差得远时必须给 AI 明确提醒。"""
+    """显式开启跨品种时，价位尺度差得远必须给 AI 明确提醒（默认会话是隔离的）。"""
+    monkeypatch.setattr(K.C, 'CARDS_CROSS_SYMBOL', True)
     gold_card = {'cycle': CYCLE, 'meta': {'real_time_start': 0, 'end_time': 0},
                  'result': {'outcome': '止盈', 'R': 1.0, 'credit_R': 1.0},
                  'decision': {'action': 'place_stop', 'side': 'sell', 'entry': 4040.0,
@@ -105,6 +109,7 @@ def test_cards_warn_when_price_scale_differs(monkeypatch):
     monkeypatch.setattr(K.D, 'is_train', lambda *_: True)
 
     silver = K.pick_cards_text(CYCLE, None, {'symbol': 'XAGUSD', 'price': 42.5})
-    assert '价位尺度与当前不同' in silver and '42.50' in silver
+    assert '来自不同品种/时期' in silver and '案例价位约 4054.19' in silver
+    assert '42.50' not in silver          # 现价不写进卡片块，保证前缀可缓存
     gold = K.pick_cards_text(CYCLE, None, {'symbol': 'XAUUSD', 'price': 4100.0})
-    assert '价位尺度与当前不同' not in gold
+    assert '案例价位约 4054.19' in gold   # 通用卡对所有品种都给同一段提示

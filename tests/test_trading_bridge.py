@@ -377,6 +377,36 @@ def test_open_market_when_broker_has_no_position(env):
     assert opens[0][5] == 3680.0      # tp = tp2
 
 
+def test_breakeven_stop_mirrors_to_broker_after_tp1(env):
+    """TP1 半仓后模拟局把止损移到入场价（保本），桥接要同步到券商持仓。"""
+    env.fake.bid, env.fake.ask = 3610.0, 3610.2
+    pos = _position(side="buy", entry=3600.0, sl=3580.0, tp2=3680.0)
+    env.engine.runner.state.position = pos
+    env.bridge.sync()
+    env.fake.calls.clear()
+    pos.half_closed = True
+    pos.sl = pos.entry
+    env.bridge.sync()
+    mods = [c for c in env.fake.calls if c[0] == "modify_order"]
+    assert len(mods) == 1
+    assert mods[0][3] == 3600.0                # sl 改到入场价
+    assert env.bridge.snapshot()["position"]["sl"] == 3600.0
+
+
+def test_breakeven_never_loosens_broker_stop(env):
+    """价格贴到保本价时，stops_level 调整只能收紧不能把券商止损往外推。"""
+    env.fake.bid, env.fake.ask = 3599.0, 3599.2
+    pos = _position(side="buy", entry=3600.0, sl=3599.0, tp2=3680.0)
+    env.engine.runner.state.position = pos
+    env.bridge.sync()                          # 券商侧止损 3599.0
+    env.fake.calls.clear()
+    pos.half_closed = True
+    pos.sl = 3599.1                            # 想收紧到 3599.1，但离卖价只有 0.1 < 0.2
+    env.bridge.sync()
+    assert not any(c[0] == "modify_order" for c in env.fake.calls)
+    assert env.bridge.snapshot()["position"]["sl"] == 3599.0
+
+
 def test_no_market_order_while_pending_still_alive(env):
     """关键：模拟已成交但券商挂单还排着队时，绝不能另开市价单，否则会双倍仓位。"""
     env.engine.runner.state.pending = _order()

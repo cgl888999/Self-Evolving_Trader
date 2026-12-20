@@ -16,7 +16,7 @@ from pathlib import Path
 import pandas as pd
 from . import config as C, data as D, llm
 from .card_features import features, similarity
-from .prompt import delta_cvd_series, fmt_price, fmt_signed_vol, fmt_vol
+from .prompt import delta_cvd_series, fmt_price, fmt_price_signed, fmt_signed_vol, fmt_vol
 
 _cards_lock = threading.RLock()
 
@@ -258,6 +258,7 @@ def extract_cards_from_episode(ep_dict: dict, df: pd.DataFrame) -> list[dict]:
             "card_id": f"{ep_dict['episode_id']}_b{j}",
             "cycle": step_cycle,
             "fmt": 4,
+            "digits": C.PRICE_DIGITS,          # 原品种报价精度，发给别的品种时按它显示
             "reaction": deepcopy(extra.get('reaction')),
             "credit_R": credit,
             "market_context": deepcopy(dec.get('market_context') or {}),
@@ -488,10 +489,28 @@ def card_symbol(c: dict) -> str:
     return _canon_symbol(raw) or "XAUUSD"
 
 
+def card_interval(c: dict) -> str:
+    """这张卡属于哪个周期。
+
+    早期回测卡的周期也是 15m（默认主周期），没有字段时按 15m 算，
+    避免把 15m 时代的经验发到 5m/1h 会话里。
+    """
+    past = c.get("market_context") or {}
+    return str(past.get("interval") or c.get("interval") or "15m")
+
+
 def pick_cards(cycle: str, around_time: int | None = None, market_context: dict | None = None) -> list[dict]:
-    """只用已结束的训练局。相似度不看结果；缺失字段不加分，旧卡可兜底。"""
+    """只用已结束的训练局。相似度不看结果；缺失字段不加分，旧卡可兜底。
+
+    默认经验卡是“通用卡”：所有会话共用同一个卡池，选卡只看周期类别、环境
+    相似度和动作归因/结果，不看品种、不看周期。会话自己的品种/周期只用于
+    行情、持仓、挂单等实时上下文隔离。
+    CARDS_CROSS_SYMBOL=False 时才退化成按品种+周期严格过滤。
+    """
     context = market_context or {}
     query = features(context)
+    cross_symbol = bool(getattr(C, "CARDS_CROSS_SYMBOL", True))
+    current_symbol = _canon_symbol(context.get('symbol'))
     pool = []
     with _cards_lock:
         cards = load_cards(cycle)
@@ -503,10 +522,11 @@ def pick_cards(cycle: str, around_time: int | None = None, market_context: dict 
             continue
         if around_time is not None and end >= around_time:
             continue
-        past = c.get('market_context') or {}
-        if any(context.get(k) and (past.get(k) or c.get(k)) not in (None, '', context[k])
-               for k in ('source', 'symbol', 'interval')):
-            continue
+        if not cross_symbol:
+            if context.get('interval') and card_interval(c) != context['interval']:
+                continue
+            if current_symbol and card_symbol(c) != current_symbol:
+                continue
         pool.append(c)
     if query:
         pool.sort(key=lambda c: similarity(query, features(c.get('market_context'))), reverse=True)
@@ -530,27 +550,59 @@ def _card_ref_close(c: dict) -> float | None:
         return None
 
 
-def _scale_note(chosen: list[dict], context: dict) -> str:
-    """案例价位尺度和当前品种差得远时，给 AI 一句明确提示。
+def _clip_text(text, limit) -> str:
+    text = str(text or "")
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        return text
+    if limit <= 0 or len(text) <= limit:
+        return text
+    return text[:limit].rstrip() + "…"
 
-    不做品种过滤：老卡也能用，只是绝对价位不能照搬（黄金 4100 的案例放到白银 42 上，
-    直接套用会算出错一个数量级的挂单价）。
+
+def _tail_rows(raw: str, rows_n: int) -> str:
+    """卡片里存的原始 K 线是分号分隔的，发卡时只保留最近 rows_n 根。"""
+    rows = str(raw or "").split(";")
+    if rows_n and rows_n > 0:
+        rows = rows[-rows_n:]
+    return ";".join(rows)
+
+
+def _scale_note(chosen: list[dict], context: dict) -> str:
+    """给通用经验卡加一句固定的价位尺度提示。
+
+    通用卡默认来自不同品种/时期，绝对价位不能照搬。提示文本不依赖当前现价、
+    不依赖当前品种精度，保证不同会话拿到的卡片块可以逐字相同、共用缓存前缀。
     """
+    refs = [r for r in (_card_ref_close(c) for c in chosen) if r]
+    if not refs:
+        return ""
+    if bool(getattr(C, "CARDS_CROSS_SYMBOL", True)):
+        digits = chosen[0].get("digits")
+        if not isinstance(digits, int):
+            digits = 2
+        sample = refs[0]
+        return (f"[说明] 下面案例来自不同品种/时期，价位尺度可能不同"
+                f"（案例价位约 {fmt_price(sample, digits)}，现价见当前 K 线）。\n"
+                "请只看结构、形态和动作，**不要把案例里的具体价位当作当前品种的入场/止损/止盈**。")
+    # 严格隔离模式保留原来的判断：同品种且价位接近时不提示。
     try:
         price = float(context.get("price") or 0)
     except (TypeError, ValueError):
         price = 0.0
     if price <= 0:
         return ""
-    refs = [r for r in (_card_ref_close(c) for c in chosen) if r]
-    if not refs:
-        return ""
-    if all(0.8 <= price / r <= 1.25 for r in refs):
+    cur_sym = _canon_symbol(context.get("symbol"))
+    cross_symbol = bool(cur_sym) and any(
+        (symbol := card_symbol(c)) and symbol != cur_sym for c in chosen)
+    scale_diff = not all(0.8 <= price / r <= 1.25 for r in refs)
+    if not cross_symbol and not scale_diff:
         return ""
     sample = refs[0]
-    return (f"[说明] 下面案例来自其它品种/时期，价位尺度与当前不同"
-            f"（案例约 {fmt_price(sample)}，当前品种约 {fmt_price(price)}）。\n"
-            f"请只看结构、形态和动作，**不要把案例里的具体价位当作当前品种的入场/止损/止盈**。")
+    return (f"[说明] 下面案例来自其它品种、价位尺度与当前不同"
+            f"（案例价位约 {fmt_price(sample)}，现价见当前 K 线）。\n"
+            "请只看结构、形态和动作，**不要把案例里的具体价位当作当前品种的入场/止损/止盈**。")
 
 
 def pick_cards_text(cycle: str, around_time: int | None = None, market_context: dict | None = None) -> str:
@@ -558,13 +610,19 @@ def pick_cards_text(cycle: str, around_time: int | None = None, market_context: 
     if not chosen:
         return ""
     note = _scale_note(chosen, market_context or {})
-    base, high = C.BASE_TF_LABEL, C.HIGH_TF_LABEL
     raw_h = "开,高,低,收,ema20,量"
+    bars_n = int(getattr(C, "CARD_PROMPT_BARS", 0) or 0)
     lines = []
     for i, c in enumerate(chosen, 1):
         d = c["decision"]
         res = c["result"]
-        parts = [f"[例{i} {_credit_label(c)} 周期={c['cycle']}]"]
+        # 卡片可能来自别的周期，标签必须用卡片自己的周期，不能拿当前会话的周期套。
+        card_base = card_interval(c)
+        card_high = C.TF_PAIR.get(card_base, C.HIGH_TF_LABEL)
+        digits = c.get("digits")
+        if not isinstance(digits, int):
+            digits = 2                    # 早期卡没有 digits：旧卡都是 XAUUSD 2 位
+        parts = [f"[例{i} {_credit_label(c)} 周期={c['cycle']} 时框={card_base}]"]
         env = features(c.get('market_context'))
         if env:
             parts.append('当时环境: ' + ' '.join(f'{k}={round(v, 4) if isinstance(v, float) else v}' for k, v in env.items()))
@@ -578,31 +636,37 @@ def pick_cards_text(cycle: str, around_time: int | None = None, market_context: 
             if 'timing_delta_R' in cf:
                 parts.append(f"同价挂单推迟一根为{cf['delayed_R']:.5g}R，立即挂单相对延迟{cf['timing_delta_R']:+.5g}R")
             if cf.get('changes'):
-                parts.append('本次调整（合计贡献）：' + '，'.join(f'{k} {old}→{new}' for k, (old, new) in cf['changes'].items()))
+                parts.append('本次调整（合计贡献）：' + '，'.join(
+                    f'{k} {fmt_price(old, digits)}→{fmt_price(new, digits)}'
+                    for k, (old, new) in cf['changes'].items()))
         reaction = c.get('reaction')
         if reaction:
             parts.append('下一根相对决策收盘价：' + '，'.join(
-                f"{label}{reaction[key]:+.6g}" for label, key in [('高','next_high_change'), ('低','next_low_change'), ('收','next_close_change')]))
+                f"{label}{fmt_price_signed(reaction.get(key), digits)}"
+                for label, key in [('高','next_high_change'), ('低','next_low_change'), ('收','next_close_change')]
+                if reaction.get(key) is not None))
         if c.get("zone_text"):
             parts.append(f"当时支撑阻力: {c['zone_text']}")
         if c.get("zone_reason"):
-            parts.append(f"支撑阻力理由: {c['zone_reason']}")
-        for name, struct, raw in ((f"{high}大周期", c.get("h1_struct", ""), c.get("h1_bars", "")),
-                                  (f"{base}", c.get("bars_struct", ""), c.get("bars", ""))):
+            parts.append(f"支撑阻力理由: {_clip_text(c['zone_reason'], C.CARD_PROMPT_REASON)}")
+        for name, struct, raw in ((f"{card_high}大周期", c.get("h1_struct", ""), c.get("h1_bars", "")),
+                                  (f"{card_base}", c.get("bars_struct", ""), c.get("bars", ""))):
             if struct:
                 parts.append(f"{name} 较早走势(只列关键结构):\n{_indent(struct)}")
             if raw:
+                raw = _tail_rows(raw, bars_n)
                 rows = raw.split(";")
                 cols = len(rows[0].split(",")) if rows else 0
                 hdr = "开,高,低,收,ema20,量,净量,cvd" if cols >= 8 else raw_h
                 parts.append(f"{name} 最近{len(rows)}根({hdr}): {raw}")
-        parts.append(f"当时的想法: {c['reason']}")
-        parts.append(f"当时决策: {d['action']} {d['side']} 入场{fmt_price(d['entry'])} 止损{fmt_price(d['sl'])} "
-                     f"tp1={fmt_price(d['tp1'])} tp2={fmt_price(d['tp2'])}")
+        parts.append(f"当时的想法: {_clip_text(c['reason'], C.CARD_PROMPT_REASON)}")
+        parts.append(f"当时决策: {d['action']} {d['side']} 入场{fmt_price(d['entry'], digits)} "
+                     f"止损{fmt_price(d['sl'], digits)} "
+                     f"tp1={fmt_price(d['tp1'], digits)} tp2={fmt_price(d['tp2'], digits)}")
         # "之后发生 + 浮盈浮亏" 是整局一个(三重障碍是局级标签)，同局多张卡会重复；
         # 只在开仓卡(place_stop/place_limit)上显示，modify/cancel 卡不重复。
         if c.get("after") and d.get("action") in ("place_stop", "place_limit"):
-            parts.append(f"之后发生: {c['after']}")
+            parts.append(f"之后发生: {_clip_text(c['after'], C.CARD_PROMPT_AFTER)}")
         total = f"{res['R']}R" if res['R'] is not None else '无成交收益'
         parts.append(f"整局结果（不代表每步贡献）: {res['outcome']} {total}")
         lines.append("\n".join(parts))

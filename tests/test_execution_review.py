@@ -69,8 +69,9 @@ class ExecutionReviewTests(unittest.TestCase):
                     [(99, 101, 98, 100), (100, 102, 99, 101), (101, 106, 99, 105),
                      (105, 105, 95.5, 99)])
         self.assertAlmostEqual(ep.gross_R, -.2)
-        self.assertAlmostEqual(ep.steps[1]['extra']['counterfactual']['action_R'], .4)
-        self.assertAlmostEqual(ep.steps[3]['extra']['counterfactual']['delta_R'], -.6)
+        # 不干预时：TP1 半仓落袋后剩半仓止损已移到入场价（保本），守住 0.5R
+        self.assertAlmostEqual(ep.steps[1]['extra']['counterfactual']['action_R'], .5)
+        self.assertAlmostEqual(ep.steps[3]['extra']['counterfactual']['delta_R'], -.7)
         self.assertEqual(ep.steps[3]['extra']['counterfactual']['changes'], {'tp1': [105, 107]})
         self.assertEqual(ep.steps[3]['extra']['reaction']['next_close_change'], 4)
 
@@ -91,11 +92,13 @@ class ExecutionReviewTests(unittest.TestCase):
 
     def test_only_tp2_can_move_after_half_exit(self):
         ep = replay([place(), E.BarDecision('modify', sl=100, tp1=106, tp2=110)],
-                    [(99, 101, 98, 100), (100, 106, 99, 105), (105, 108, 99, 107), (107, 111, 99, 110)])
+                    [(99, 101, 98, 100), (100, 106, 99, 105), (105, 108, 101, 107),
+                     (107, 111, 101, 110)])
         step = ep.steps[3]
         self.assertTrue(step['position']['half_closed'])
         self.assertEqual(step['position']['tp1'], 105)
-        self.assertEqual(step['position']['sl'], 95)
+        # TP1 半仓后止损已移到入场价（保本），AI 想把止损改成别的价位无效
+        self.assertEqual(step['position']['sl'], 100)
         self.assertEqual(step['extra']['counterfactual']['changes'], {'tp2': [107, 110]})
         self.assertEqual(ep.gross_R, 1.5)
 

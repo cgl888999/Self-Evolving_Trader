@@ -126,9 +126,11 @@ def _load_tick_month(year: int, month: int) -> pd.DataFrame | None:
     return t[["ms", "bid", "ask"]]
 
 
-def ticks_in_bar(bar_time_s: int, bar_seconds: int = 900) -> pd.DataFrame | None:
-    """取某根 M15 K 线覆盖时间段内的 tick。bar_time_s 是该根的开盘秒级时间。
+def ticks_in_bar(bar_time_s: int, bar_seconds: int | None = None) -> pd.DataFrame | None:
+    """取某根主周期 K 线覆盖时间段内的 tick。bar_time_s 是该根的开盘秒级时间。
     返回 None 表示该段无 tick（成交只能退回用 K 线 OHLC）。"""
+    if bar_seconds is None:
+        bar_seconds = C.BASE_TF_SEC
     import datetime as dt
     if replay_market():  # 绝不能用本地黄金 tick 判定币安成交顺序
         return None

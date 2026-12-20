@@ -95,9 +95,27 @@ class AIDecider:
         self.mtp = max_tokens_plan
         self.mtd = max_tokens_decide
         self.temp = temperature
-        self.usage = {"prompt": 0, "completion": 0, "calls": 0}
+        self.usage = {"prompt": 0, "completion": 0, "calls": 0,
+                      "cache_hit": 0, "cache_miss": 0}
         self.last_cycle = "震荡区间"   # 上一根模型报告的周期，用于选 seed/卡
         self.last_trace = None          # 最近一次调用的回放数据(prompt/卡/原始输出)
+        # 经验卡按周期段落冻结：同一周期内多根 K 线复用同一段卡文本，缓存前缀才稳定。
+        self._cards_text = ""
+        self._cards_cycle = None
+        self._cards_age = 0
+        # 一局内的对话历史（含完整经验卡 + 历次决策）。每根只追加新数据，
+        # 使每次请求都是上一次的超集，前缀缓存能覆盖卡片和全部历史。
+        self._convo: list[dict] = []
+        self._convo_ready = False
+        self._convo_system = ""
+        self._convo_cycle = None
+        self._convo_cards = ""
+        self._convo_bars = 0
+        self._last_bar_time = None
+        self._last_h1_time = None
+        self._last_extra = None
+        self._last_pivots = None
+        self._last_state = None
         self.extra_context = None       # 兼容原有文字回调
         self.market_provider = None
         self.market_context = {}
@@ -115,7 +133,8 @@ class AIDecider:
         if cb is not None:
             cb()
 
-    def _chat(self, system, user, max_tokens, phase="decide", *, diagnostics=None):
+    def _chat(self, system, user, max_tokens, phase="decide", *, diagnostics=None,
+              stable_user: str = "", history: list[dict] | None = None):
         options = {"candidate_parser": _parse_plan_json} if phase == "plan" else {}
         if self.stream_factory is not None:
             # 同一根 K 线内的多次调用（空输出重试 / TP1 重挑 / 区间重画）并进一段，
@@ -124,17 +143,23 @@ class AIDecider:
             self._turn_try += 1
             return llm.chat_stream(system, user, max_tokens=max_tokens,
                                    temperature=self.temp, on_piece=sink,
-                                   diagnostics=diagnostics, **options)
+                                   diagnostics=diagnostics, stable_user=stable_user,
+                                   history=history, **options)
         if self.stream_sink is not None:
             return llm.chat_stream(system, user, max_tokens=max_tokens,
                                    temperature=self.temp, on_piece=self.stream_sink,
-                                   diagnostics=diagnostics, **options)
+                                   diagnostics=diagnostics, stable_user=stable_user,
+                                   history=history, **options)
         return llm.chat(system, user, max_tokens=max_tokens, temperature=self.temp,
-                        diagnostics=diagnostics, **options)
+                        diagnostics=diagnostics, stable_user=stable_user,
+                        history=history, **options)
 
-    def _begin_turn(self, phase: str, system: str, user: str, cards_text: str = ""):
+    def _begin_turn(self, phase: str, system: str, user: str, cards_text: str = "",
+                    stable_user: str = "", history_len: int = 0, delta: bool = False):
         """一根 K 线的决策开始：开一段流（之后的重试都并进这一段）。"""
-        self.last_trace = {"phase": phase, "system": system, "user": user, "cards_text": cards_text,
+        self.last_trace = {"phase": phase, "system": system, "user": user,
+                           "stable_user": stable_user, "cards_text": cards_text,
+                           "history_len": history_len, "delta": delta,
                            "raw_output": "", "attempts": [], "market_context": self.market_context}
         self._turn_try = 0
         if self.stream_open is not None:
@@ -147,6 +172,9 @@ class AIDecider:
     def _acc(self, usage):
         self.usage["prompt"] += usage.get("prompt_tokens", 0)
         self.usage["completion"] += usage.get("completion_tokens", 0)
+        hit, miss = llm.cache_tokens(usage)
+        self.usage["cache_hit"] += hit
+        self.usage["cache_miss"] += miss
         self.usage["calls"] += 1
 
     def _observe(self, frame):
@@ -157,8 +185,9 @@ class AIDecider:
                 self.market_context = self.market_provider(frame) or {}
             elif (market := replay_market()):
                 from microstructure.context import at_close
-                cutoff = (int(frame['time'].iloc[-1]) + 900) * 1000
-                self.market_context = at_close(*market, '15m', cutoff, 900)
+                # 当前主周期是线程内配置，不能写死 15m/900 秒。
+                cutoff = (int(frame['time'].iloc[-1]) + C.BASE_TF_SEC) * 1000
+                self.market_context = at_close(*market, C.BASE_TF_LABEL, cutoff, C.BASE_TF_SEC)
         except Exception:
             _LOG.exception('市场快照不可用，本次仅使用价格行为')
 
@@ -181,6 +210,26 @@ class AIDecider:
             return bool(fn())
         except Exception:
             return True
+
+    def _cards_for(self, cycle: str) -> str:
+        """按周期段落冻结经验卡：同周期内 CARD_REFRESH_BARS 根复用同一段文本。
+
+        卡片是 prompt 里最大的一块；每根重选会让 user 前缀每根都变，缓存完全命中
+        不了。冻结后同一段里 system + 卡片都是稳定前缀，只有后面的行情/持仓在变。
+        """
+        if self.card_provider is None:
+            return ""
+        refresh = int(getattr(C, "CARD_REFRESH_BARS", 0) or 0)
+        if self._cards_text and self._cards_cycle == cycle and refresh > 0 \
+                and self._cards_age < refresh:
+            self._cards_age += 1
+            return self._cards_text
+        kwargs = {}
+        if self.market_context and 'market_context' in inspect.signature(self.card_provider).parameters:
+            kwargs['market_context'] = self.market_context
+        text = self.card_provider(cycle, self.around_time, **kwargs) or ""
+        self._cards_text, self._cards_cycle, self._cards_age = text, cycle, 0
+        return text
 
     def plan(self, warmup: pd.DataFrame) -> ZonePlan:
         with _Slot(self):
@@ -262,12 +311,7 @@ class AIDecider:
         cycle = self.last_cycle
         self._observe(ctx)
         mode = 'manage' if state.position is not None else 'decide'
-        cards_text = ""
-        if self.card_provider is not None:
-            kwargs = {}
-            if self.market_context and 'market_context' in inspect.signature(self.card_provider).parameters:
-                kwargs['market_context'] = self.market_context
-            cards_text = self.card_provider(cycle, self.around_time, **kwargs) or ""
+        cards_text = self._cards_for(cycle)
         state_text = P.state_to_text(state)
         # 当前 ATR，用来量 TP1 够不够 MIN_TP1_ATR
         atr = 0.0
@@ -278,16 +322,83 @@ class AIDecider:
         min_tp1_pts = C.MIN_TP1_ATR * atr        # 程序先算好 TP1 至少离入场多少点
         # 把"至少多少点"直接写进提示词，AI 不用自己估 ATR。
         inc_flow = self._include_flow()
-        dec_kw = {"min_tp1_pts": min_tp1_pts, "atr": atr, "extra": self._extra(mode)}
+        extra_text = self._extra(mode)
+        pivots_text = P.cvd_pivots_text(ctx, C.CONTEXT_BARS) if inc_flow else ""
+        dec_kw = {"min_tp1_pts": min_tp1_pts, "atr": atr, "extra": extra_text}
         if "include_flow" in inspect.signature(P.build_decide_prompt).parameters:
             dec_kw["include_flow"] = inc_flow
-        system, user = P.build_decide_prompt(ctx, state_text, cycle, cards_text, **dec_kw)
-        if self.market_context:
-            user = '在决策JSON中增加 flow_effect 字符串，简述市场证据如何影响本次动作；没有影响写 none。\n' + user
-        self._begin_turn(phase, system, user, cards_text)
-        d, raw = self._ask_json(system, user, self.mtd, phase)
+        flow_prefix = ('在决策JSON中增加 flow_effect 字符串，简述市场证据如何影响本次动作；'
+                       '没有影响写 none。\n') if self.market_context else ""
+        delta_mode = bool(getattr(C, "PROMPT_DELTA_MODE", False))
+        history = None
+        stable = ""
+        new_t = int(ctx["time"].iloc[-1])
+        new_h1 = None
+        delta = False
+        if delta_mode:
+            try:
+                new_h1 = P.h1_last_time(new_t + C.BASE_TF_SEC)
+            except Exception:
+                new_h1 = None
+            # 一局内只发一次完整卡片和起始行情，之后每根只追加新数据。
+            system = P.decide_system()
+            reset_bars = int(getattr(C, "PROMPT_DELTA_RESET_BARS", 0) or 0)
+            window_start = int(ctx["time"].iloc[0])
+            reset = (not self._convo_ready
+                     or self._convo_system != system
+                     or self._convo_cycle != cycle
+                     or self._convo_cards != cards_text
+                     or (reset_bars > 0 and self._convo_bars >= reset_bars)
+                     or (self._last_bar_time is not None and self._last_bar_time < window_start))
+            if reset:
+                _, user = P.build_decide_prompt(ctx, state_text, cycle, "", **dec_kw)
+                self._convo = []
+                cards_block = P.cards_text_block(cards_text)
+                if cards_block:
+                    self._convo.append({"role": "user", "content": cards_block})
+                self._convo_system = system
+                self._convo_cycle = cycle
+                self._convo_cards = cards_text
+                self._convo_ready = True
+                self._convo_bars = 0
+                self._last_bar_time = new_t
+                self._last_h1_time = new_h1
+                self._last_extra = extra_text
+                self._last_pivots = pivots_text
+                self._last_state = state_text
+                history = self._convo
+            else:
+                user, new_t, new_h1 = P.build_decide_delta(
+                    ctx, state_text, min_tp1_pts=min_tp1_pts, atr=atr, extra=extra_text,
+                    since_time=self._last_bar_time, h1_since_time=self._last_h1_time,
+                    bar_no=self._convo_bars + 1, pivots_text=pivots_text,
+                    extra_repeat=bool(extra_text) and extra_text == self._last_extra,
+                    pivots_repeat=bool(pivots_text) and pivots_text == self._last_pivots,
+                    state_repeat=state_text == self._last_state,
+                    include_flow=inc_flow)
+                self._last_extra = extra_text
+                self._last_pivots = pivots_text
+                self._last_state = state_text
+                history = self._convo
+                delta = True
+            if flow_prefix:
+                user = flow_prefix + user
+        else:
+            # 兼容旧模式：每根都发完整卡片和完整窗口（只有 system+卡片能命中缓存）。
+            # 清掉增量对话，避免中途切回增量模式时把两段历史拼在一起。
+            self._convo = []
+            self._convo_ready = False
+            system, user = P.build_decide_prompt(ctx, state_text, cycle, "", **dec_kw)
+            if flow_prefix:
+                user = flow_prefix + user
+            stable = P.cards_text_block(cards_text)
+        self._begin_turn(phase, system, user, cards_text, stable_user=stable,
+                         history_len=len(history or []), delta=delta)
+        d, raw = self._ask_json(system, user, self.mtd, phase,
+                                stable_user=stable, history=history)
         # TP1 最小 ATR 校验（仅空仓开新单时校验；持仓反向单仅作平仓触发，不校验 TP1）
         extra_user = user
+        convo_ok = True
         if d is not None and atr > 0 and state.position is None:
             for _ in range(C.MAX_TP1_RETRY):
                 a = d.get("action")
@@ -304,15 +415,35 @@ class AIDecider:
                     f"不够。规则要求 TP1 距入场至少 {P.fmt_price(min_tp1_pts)} 点"
                     f"（={C.MIN_TP1_ATR} 个 ATR，当前 ATR≈{P.fmt_price(atr)}）。"
                     f"请把 TP1 放到更远的结构目标重做这次决策，其它字段照常，只输出 JSON。")
-                d2, raw2 = self._ask_json(system, extra_user, self.mtd, phase)
+                d2, raw2 = self._ask_json(system, extra_user, self.mtd, phase,
+                                          stable_user=stable, history=history)
                 if d2 is None:
+                    # 重挑失败：最后一次模型的回答对应的是带纠正的 user，不能和
+                    # 第一条回答一起塞进历史；这根结束后重置对话。
+                    convo_ok = False
                     break
                 d, raw = d2, raw2
 
         self.last_trace.update(user=extra_user, raw_output=raw)
         self._end_turn()
         if d is None:
+            if delta_mode:
+                self._convo = []      # 没有成功的 assistant，重置对话，避免留下半截历史
+                self._convo_ready = False
+                self._last_extra = self._last_pivots = self._last_state = None
             return BarDecision("hold", reason="模型两次无JSON，保守不动", market_context=self.market_context)
+        if delta_mode:
+            if not convo_ok:
+                self._convo = []
+                self._convo_ready = False
+                self._last_extra = self._last_pivots = self._last_state = None
+            else:
+                # 把这一根的 user 和模型输出并入历史，下一次请求就是本次的超集。
+                self._convo.append({"role": "user", "content": extra_user})
+                self._convo.append({"role": "assistant", "content": raw})
+                self._convo_bars += 1
+                self._last_bar_time = new_t
+                self._last_h1_time = new_h1
         action = d.get("action", "hold")
         if action not in ("hold", "place_stop", "place_limit", "cancel", "modify"):
             action = "hold"      # close(主动平仓)已禁用：AI 不能主动平，只靠止盈/止损/超时出场
@@ -335,16 +466,20 @@ class AIDecider:
             reason=str(d.get("reason", "")),
         )
 
-    def _ask_json(self, system, user, max_tokens, phase):
+    def _ask_json(self, system, user, max_tokens, phase, *, stable_user: str = "",
+                  history: list[dict] | None = None):
         """调一次模型，取 JSON；偶发空输出重试一次。返回 (dict|None, 原始文本)。"""
         d, raw = None, ""
         attempts = self.last_trace["attempts"]
         for _ in range(2):
             diag = {"attempt": len(attempts) + 1, "finish_reason": None, "reasoning_chars": 0,
-                    "content_chars": 0, "termination": "error", "json_parsed": False}
+                    "content_chars": 0, "termination": "error", "json_parsed": False,
+                    "cache_hit": 0, "cache_miss": 0}
             try:
-                txt, usage = self._chat(system, user, max_tokens, phase, diagnostics=diag)
+                txt, usage = self._chat(system, user, max_tokens, phase, diagnostics=diag,
+                                        stable_user=stable_user, history=history)
                 self._acc(usage)
+                diag["cache_hit"], diag["cache_miss"] = llm.cache_tokens(usage)
                 raw = txt
                 try:
                     d = _parse_plan_json(txt) if phase == "plan" else llm.extract_json(txt)
@@ -354,6 +489,9 @@ class AIDecider:
                     continue
             except Exception as exc:
                 diag["error_type"] = type(exc).__name__
+                self._convo = []          # 请求异常：丢弃对话历史，下一根重新发完整上下文
+                self._convo_ready = False
+                self._last_extra = self._last_pivots = self._last_state = None
                 self._end_turn()
                 raise
             finally:
