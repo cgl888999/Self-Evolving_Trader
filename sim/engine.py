@@ -770,8 +770,9 @@ class EpisodeRunner:
         if self.ep is None:
             self._make_ep(j, int(bar['time']), float(bar['atr']))
             self.ep.steps.append(self._zone_event(int(bar['time'])))
-        if any(s.get('bar_index') == j and 'decision' in s for s in reversed(self.ep.steps)):
-            return False
+        if not manual and any(s.get('bar_index') == j and 'decision' in s
+                              for s in reversed(self.ep.steps)):
+            return False                    # 同一根的正常流程只决策一次；手动“立即分析”可以再决策
         st = self.state
         before = deepcopy(st)
         _apply_decision(dec, st)

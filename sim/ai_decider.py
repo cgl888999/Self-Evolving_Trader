@@ -113,6 +113,11 @@ class AIDecider:
         self._convo_cycle = None
         self._convo_cards = ""
         self._convo_bars = 0
+        # 会话级轮数：只在整个“会话”结束时（手动全量重置 / 新交易日 / 新一局）滚动，
+        # 和上面按上下文段计数的 _convo_bars 分开——自动上下文压缩重置不该动它们。
+        self._session_rounds = 0
+        self._last_session_rounds = 0
+        self._session_seq = 0             # 会话代次：每次滚动 +1，用来识别“请求期间被重置”
         self._last_bar_time = None
         self._last_h1_time = None
         self._session_key = None
@@ -216,6 +221,48 @@ class AIDecider:
             return bool(fn())
         except Exception:
             return True
+
+    def reset_conversation(self, *, refresh_cards: bool = True) -> None:
+        """手动“全量分析”：丢掉当前会话的增量历史，下一根重新发完整上下文。
+
+        整个会话重置：本会话已走的轮数滚到“上次会话轮数”，本会话从 0 重新数。
+        卡片默认也重新选（使用当前最新卡池）；后续仍按增量更新。
+        """
+        self._roll_session()
+        self._convo = []
+        self._convo_ready = False
+        self._convo_system = ""
+        self._convo_cycle = None
+        self._convo_cards = ""
+        self._convo_bars = 0
+        self._last_bar_time = None
+        self._last_h1_time = None
+        self._session_key = None
+        self._last_extra = None
+        self._last_pivots = None
+        self._last_state = None
+        if refresh_cards:
+            self._cards_text = ""
+            self._cards_cycle = None
+            self._cards_age = 0
+
+    def _roll_session(self) -> None:
+        """会话边界：把本会话轮数记为“上次”，本会话清零。
+
+        本会话还没走过轮数（比如连点两次“全量分析”）时保留原来的“上次”值，不要清成 0。
+        """
+        if self._session_rounds > 0:
+            self._last_session_rounds = int(self._session_rounds)
+        self._session_rounds = 0
+        self._session_seq += 1
+
+    def session_rounds(self) -> int:
+        """当前会话已经走过的决策轮数（全量/交易日重置后从 0 开始）。"""
+        return int(self._session_rounds)
+
+    def last_session_rounds(self) -> int:
+        """上一段会话的轮数（全量/交易日重置前）。"""
+        return int(self._last_session_rounds)
 
     def _cards_for(self, cycle: str) -> str:
         """按周期段落冻结经验卡：同周期内 CARD_REFRESH_BARS 根复用同一段文本。
@@ -331,9 +378,11 @@ class AIDecider:
                      and gap_bars > max_gap)
         if session_changed:
             # 新交易日：重新选最新卡池，并从全新会话开始，不带上一天的对话。
+            self._roll_session()
             self._cards_text = ""
             self._cards_cycle = None
             self._cards_age = 0
+        seq = self._session_seq        # 本次决策归属的会话；请求期间被重置就不算进新会话
         cards_text = self._cards_for(cycle)
         state_text = P.state_to_text(state)
         # 当前 ATR，用来量 TP1 够不够 MIN_TP1_ATR
@@ -371,6 +420,7 @@ class AIDecider:
             reset = (not self._convo_ready
                      or self._convo_system != system
                      or self._convo_cycle != cycle
+                     or (self._last_bar_time is not None and new_t < self._last_bar_time)
                      or self._convo_cards != cards_text
                      or (reset_bars > 0 and self._convo_bars >= reset_bars)
                      or (max_chars > 0 and len(system) + convo_chars > max_chars)
@@ -403,6 +453,8 @@ class AIDecider:
                     extra_repeat=bool(extra_text) and extra_text == self._last_extra,
                     pivots_repeat=bool(pivots_text) and pivots_text == self._last_pivots,
                     state_repeat=state_text == self._last_state,
+                    extra_cleared=bool(self._last_extra) and not extra_text,
+                    pivots_cleared=bool(self._last_pivots) and not pivots_text,
                     include_flow=inc_flow)
                 self._last_extra = extra_text
                 self._last_pivots = pivots_text
@@ -462,7 +514,9 @@ class AIDecider:
                 self._last_extra = self._last_pivots = self._last_state = None
             return BarDecision("hold", reason="模型两次无JSON，保守不动", market_context=self.market_context)
         if delta_mode:
-            if not convo_ok:
+            if self._session_seq != seq:
+                pass                      # 请求期间被“全量分析”重置过：结果不并入新会话
+            elif not convo_ok:
                 self._convo = []
                 self._convo_ready = False
                 self._last_extra = self._last_pivots = self._last_state = None
@@ -473,6 +527,9 @@ class AIDecider:
                 self._convo_bars += 1
                 self._last_bar_time = new_t
                 self._last_h1_time = new_h1
+        # 会话轮数：只要这一根真的做出了决策（有可用 JSON）就 +1，与上下文是否增量无关
+        if self._session_seq == seq:
+            self._session_rounds += 1
         action = d.get("action", "hold")
         if action not in ("hold", "place_stop", "place_limit", "cancel", "modify"):
             action = "hold"      # close(主动平仓)已禁用：AI 不能主动平，只靠止盈/止损/超时出场

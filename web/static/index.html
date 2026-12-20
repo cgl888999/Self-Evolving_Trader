@@ -135,8 +135,12 @@
             </div>
             <div class="ph-actions">
               <button class="icon-btn analyze-btn" id="analyzeBtn"
-                      title="立即分析一次：等同最近这根 K 线刚收盘，走完全相同的决策流程">
+                      title="立即对最新一根已收盘 K 线做一次 AI 分析：不管暂停、跳过、持仓/挂单或这根已分析过">
                 <svg viewBox="0 0 24 24"><path d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg>立即分析
+              </button>
+              <button class="icon-btn" id="reanalyzeBtn"
+                      title="清空本会话上下文后立即按完整数据重新分析；之后的 K 线恢复增量更新">
+                <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v6h-6"/></svg>全量分析
               </button>
               <button class="icon-btn" id="fitBtn" title="回到最新一根">
                 <svg viewBox="0 0 24 24"><path d="M5 12h11"/><path d="m12 7 5 5-5 5"/><path d="M20 5v14"/></svg>最新

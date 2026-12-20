@@ -171,3 +171,123 @@ def test_session_key_supports_per_timeframe_offsets(monkeypatch):
     # 同一个 bar，5m 的交易日从 01:00 算，15m 从 00:00 算，边界不同
     assert C.session_key(1800, "TEST", "5m") != C.session_key(1800, "TEST", "15m")
     assert C.session_key(1800, "TEST", "15m") == 0
+
+
+def test_manual_full_reset_clears_context_and_tracks_rounds(monkeypatch):
+    calls = []
+    ai = _ai(monkeypatch, calls)
+    state = EpisodeState()
+    ai.decide(_ctx(30), state)
+    ai.decide(_ctx(30), state)          # 同一根重跑：增量会话继续（仅测试计数）
+    assert ai.session_rounds() == 2
+    ai.reset_conversation()
+    assert ai.session_rounds() == 0
+    assert ai.last_session_rounds() == 2
+    assert ai._convo == [] and ai._convo_ready is False
+    ai.decide(_ctx(31), state)          # 重置后第一根必须是完整请求
+    assert ai.last_trace.get("delta") is False
+    assert ai.session_rounds() == 1
+
+
+def test_auto_context_resets_do_not_reset_session_rounds(monkeypatch):
+    """自动上下文重置（每 N 根压缩一次）不是会话边界：本会话轮数要继续累计，
+    手动全量分析时才把累计轮数滚成“上次会话轮数”。"""
+    calls = []
+    ai = _ai(monkeypatch, calls)
+    monkeypatch.setattr(C, "PROMPT_DELTA_RESET_BARS", 3)
+    state = EpisodeState()
+    for i in range(5):
+        ai.decide(_ctx(30, start=i), state)
+    assert sum(c["history"] is not None and len(c["history"]) == 1 for c in calls) >= 2  # 确实发生过自动重置
+    assert ai.session_rounds() == 5
+    assert ai.last_session_rounds() == 0
+    ai.reset_conversation()
+    assert ai.session_rounds() == 0
+    assert ai.last_session_rounds() == 5
+    ai.reset_conversation()             # 连点两次：上次会话轮数不能被清成 0
+    assert ai.last_session_rounds() == 5
+
+
+def test_new_trading_day_rolls_session_rounds(monkeypatch):
+    calls = []
+    ai = _ai(monkeypatch, calls)
+    state = EpisodeState()
+    ai.decide(_ctx(30, start=66), state)     # 第 1 个交易日
+    ai.decide(_ctx(30, start=67), state)     # 跨到第 2 个交易日：新会话
+    assert ai.last_session_rounds() == 1
+    assert ai.session_rounds() == 1
+
+
+def test_h1_delta_only_sends_newly_closed_h1(monkeypatch):
+    calls = []
+    ai = _ai(monkeypatch, calls)
+
+    def h1(t, n=None):
+        k = 2 + max(0, (t - 54000) // 3600)
+        rows = [{"time": 36000 + i * 3600, "open": 10 + i, "high": 11 + i, "low": 9 + i,
+                 "close": 10.5 + i, "ema20": 10.2 + i, "atr": 1.0, "tick_volume": 10.0}
+                for i in range(k)]
+        return pd.DataFrame(rows)
+
+    monkeypatch.setattr(P.D, "h1_closed_before", h1)
+    state = EpisodeState()
+    ai.decide(_ctx(30, start=30), state)
+    ai.decide(_ctx(30, start=34), state)        # 跨过一根新收盘的 H1
+    assert ai.last_trace.get("delta") is True
+    block = calls[1]["user"].split(f"【新收盘的大周期 {C.HIGH_TF_LABEL}】")[1].split("【")[0].strip().splitlines()
+    assert len(block) == 2                       # 表头 + 仅这一根新 H1
+    assert "12.50" in block[1]
+
+
+def test_time_going_backwards_forces_full_context(monkeypatch):
+    """K 线时间倒退（切行情/回放）不能接着增量拼，必须重发完整上下文。"""
+    calls = []
+    ai = _ai(monkeypatch, calls)
+    state = EpisodeState()
+    ai.decide(_ctx(30, start=10), state)
+    ai.decide(_ctx(30, start=0), state)
+    assert ai.last_trace.get("delta") is False
+    assert len(calls[1]["history"]) == 1
+    assert "当前周期" in calls[1]["user"]
+
+
+def test_reset_during_inflight_request_does_not_pollute_new_session(monkeypatch):
+    """AI 请求进行中点“全量分析”：这次旧会话的结果不能计进新会话。"""
+    calls = []
+    box = {}
+
+    def fake_chat(system, user, max_tokens=None, temperature=None, **kw):
+        if len(calls) == 1:                      # 第 2 次请求（增量）期间被重置
+            box["ai"].reset_conversation()
+        calls.append(user)
+        return ('{"action":"hold","cycle":"震荡区间","upper":110,"lower":90,"reason":"继续观察"}', {})
+
+    monkeypatch.setattr(ai_decider.llm, "chat", fake_chat)
+    monkeypatch.setattr(P.D, "h1_closed_before", lambda *a, **k: pd.DataFrame())
+    ai = AIDecider(card_provider=lambda cycle, around_time=None, market_context=None: "CARD")
+    ai.market_provider = lambda frame: {}
+    box["ai"] = ai
+    state = EpisodeState()
+    ai.decide(_ctx(30), state)
+    ai.decide(_ctx(31), state)                   # 期间被 reset_conversation
+    assert ai.session_rounds() == 0              # 旧会话的这一次不算进新会话
+    assert ai.last_session_rounds() == 1
+    assert ai._convo == [] and ai._convo_ready is False
+    ai.decide(_ctx(32), state)
+    assert ai.last_trace.get("delta") is False   # 重置后第一根仍是全量
+    assert ai.session_rounds() == 1
+
+
+def test_aux_data_disappearing_is_stated(monkeypatch):
+    """上一根有辅助数据、这一根没了：必须明说，不能让模型沿用旧数据。"""
+    calls = []
+    ai = _ai(monkeypatch, calls)
+    box = {"on": True}
+    ai.market_provider = (lambda frame: {"source": "binance", "age_s": 1,
+                                         "flow": {"text": "订单流XYZ"}} if box["on"] else {})
+    state = EpisodeState()
+    ai.decide(_ctx(30), state)
+    assert "订单流XYZ" in calls[0]["user"]
+    box["on"] = False
+    ai.decide(_ctx(31), state)
+    assert "本根没有提供（上一根那份已不适用" in calls[1]["user"]

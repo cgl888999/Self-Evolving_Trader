@@ -546,6 +546,7 @@ def build_decide_delta(ctx: pd.DataFrame, state_text: str, min_tp1_pts: float = 
                        bar_no: int | None = None, pivots_text: str | None = None,
                        extra_repeat: bool = False, pivots_repeat: bool = False,
                        state_repeat: bool = False,
+                       extra_cleared: bool = False, pivots_cleared: bool = False,
                        include_flow: bool = True) -> tuple[str, int | None, int | None]:
     """增量决策消息：只发新 K 线/新 H1/状态变化，经验卡和较早走势靠上文。
 
@@ -574,6 +575,9 @@ def build_decide_delta(ctx: pd.DataFrame, state_text: str, min_tp1_pts: float = 
             parts.append("【辅助数据】同前（与上一根相同）")
     elif extra:
         parts.append("【辅助数据（订单流/期权/挂单墙/成交量分布，参考，不是规则）】\n" + extra)
+    elif extra_cleared:
+        # 上一根有、这一根没了：必须明确说，否则模型会以为旧数据还成立
+        parts.append("【辅助数据】本根没有提供（上一根那份已不适用，不要沿用）")
     if include_flow:
         if pivots_repeat:
             if pivots_text:
@@ -582,6 +586,8 @@ def build_decide_delta(ctx: pd.DataFrame, state_text: str, min_tp1_pts: float = 
             pv_txt = pivots_text if pivots_text is not None else cvd_pivots_text(ctx, C.CONTEXT_BARS)
             if pv_txt:
                 parts.append(f"【当前周期 {base} 近期波段与 CVD 对照（序号与上文 K 线一致，参考，不是规则）】\n" + pv_txt)
+            elif pivots_cleared:
+                parts.append("【当前周期近期波段与 CVD 对照】本根没有提供（上一根那份已不适用，不要沿用）")
     parts.append("只输出一个 JSON，不要任何别的文字。")
     return "\n\n".join(parts), new_t, new_h1
 

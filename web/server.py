@@ -277,10 +277,15 @@ async def api_switch(req: Request):
 
 @app.post("/api/analyze")
 async def api_analyze(req: Request):
-    """立即分析一次：等同这根 K 线刚收盘，走完全相同的决策流程。"""
+    """立即分析一次；body.full=true 时清空上下文后按全量数据重新分析。"""
     target = _market_target(req.headers.get('x-market-id'))
     try:
-        result = await run_in_threadpool(target.request_analysis)
+        body = await req.json()
+    except Exception:                            # 老前端不带 body，按普通立即分析处理
+        body = {}
+    full = isinstance(body, dict) and body.get("full") is True
+    try:
+        result = await run_in_threadpool(target.request_analysis, full)
     except Exception as exc:                     # noqa: BLE001
         return JSONResponse({"ok": False, "error": f"触发分析失败：{exc}"})
     return JSONResponse(result)

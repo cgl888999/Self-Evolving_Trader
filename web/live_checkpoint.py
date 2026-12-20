@@ -15,7 +15,8 @@ FIELDS = ('episode_id', 'done', 'skip_events', 'skip_count', 'skip_left', 'activ
 # 增量对话状态一起落盘：重启后能接着上一段上下文，而不是从全新请求开始。
 AI_FIELDS = ('around_time', 'last_cycle', 'usage', 'symbol', 'interval',
              '_convo', '_convo_ready', '_convo_system', '_convo_cycle', '_convo_cards',
-             '_convo_bars', '_last_bar_time', '_last_h1_time', '_session_key',
+             '_convo_bars', '_session_rounds', '_last_session_rounds',
+             '_last_bar_time', '_last_h1_time', '_session_key',
              '_last_extra', '_last_pivots', '_last_state')
 
 
@@ -42,7 +43,7 @@ def snapshot(engine):
                 order_window=engine._order_window,
                 intrabar_fill=getattr(engine, '_intrabar_fill', None),
                 last_action=engine._last_action_time,
-                ai={k: getattr(engine.ai, k) for k in AI_FIELDS},
+                ai={k: getattr(engine.ai, k, None) for k in AI_FIELDS},
                 runner={k: getattr(r, k) for k in FIELDS}, costs=asdict(r.costs),
                 plan=asdict(r.plan), state=asdict(r.state), ep=asdict(r.ep) if r.ep else None,
                 reviews=[[offset, indices[id(step)], asdict(before), asdict(after)]

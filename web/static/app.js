@@ -898,10 +898,22 @@
     if (s.error && !s.connectivity_failed) toast(s.error);
   }
 
+  function sessionRoundsText(ai) {
+    if (!ai) return "";
+    const cur = Number.isInteger(ai.rounds) ? ai.rounds : 0;
+    const last = Number.isInteger(ai.last_rounds) ? ai.last_rounds : 0;
+    return ` · 本会话 ${cur} 轮` + (last > 0 ? ` · 上次 ${last} 轮` : "");
+  }
+
+  let aiBusyNow = false;          // 按钮临时禁用到点后按它决定是否放开（AI 还在分析就别放开）
+
   function setAi({ main, sub, cls = "", err, busy = false }) {
+    aiBusyNow = !!busy;
     const analyze = $("analyzeBtn");
     // 只在"AI 正在思考"时禁用；出错后要能再点一次重试
     if (analyze) analyze.disabled = !!busy;
+    const reanalyze = $("reanalyzeBtn");
+    if (reanalyze) reanalyze.disabled = !!busy;
     const pill = $("aiPill");
     pill.className = "ai-pill " + (err ? "err" : cls);
     $("aiMain").textContent = err ? "连接异常" : main;
@@ -1048,7 +1060,7 @@
       <span class="muted small mono">${s.episode.restored ? '已恢复 · ' : ''}${esc(s.episode.id || "")}</span></div>
       <div class="phase"><div class="phase-ico">${ph[0]}</div><div>
       <div class="phase-main">${ph[1]}${s.ai.phase === "skipping" ? ` · 剩 ${s.ai.skip_left} 根` : ""}</div>
-      <div class="phase-sub">${ph[2]}</div></div></div></div>`;
+      <div class="phase-sub">${ph[2]}<span class="muted small">${sessionRoundsText(s.ai)}</span></div></div></div></div>`;
     const p = s.plan;
     if (p && s.ai.phase !== "skipping") {
       h += `<div class="card"><div class="card-h"><span class="card-t">ZONE · 区间</span>${cycleChip(p.cycle)}</div>
@@ -1894,12 +1906,16 @@
         + `思考 ${a.reasoning_chars} 字符 · 正文 ${a.content_chars} 字符 · ${parsed}`
         + (a.error_type ? ` · ${a.error_type}` : "");
     }).join("\n\n") : "本次调用没有诊断记录。";
+    const nHist = Number(t.history_len) || 0;
+    const modeNote = t.delta
+      ? ` · 增量续接（上文 ${nHist} 条消息已发过，这里只显示本轮新增部分）`
+      : (nHist ? ` · 带 ${nHist} 条历史消息` : "");
     $("traceBody").innerHTML =
-      `<div class="muted small" style="margin-bottom:8px">阶段：${esc(phase || "未知")}</div>` +
+      `<div class="muted small" style="margin-bottom:8px">阶段：${esc(phase || "未知")}${modeNote}</div>` +
       blk("模型调用诊断", diagnostics, true) +
       blk("AI 原始输出", t.raw_output, true) +
       blk(`经验卡（${nCards} 张）`, t.cards_text) +
-      blk("当前行情 + 持仓（user）", t.user) +
+      blk(t.delta ? "本轮新增行情 + 持仓（user · 增量）" : "当前行情 + 持仓（user）", t.user) +
       blk("人设 + 全部参考资料（system）", t.system);
   }
 
@@ -1940,7 +1956,30 @@
     } catch {
       toast("触发分析失败，请检查服务连接");
     } finally {
-      setTimeout(() => { btn.innerHTML = label; btn.disabled = false; }, 1200);
+      setTimeout(() => { btn.innerHTML = label; btn.disabled = aiBusyNow; }, 1200);
+    }
+  };
+
+  const reanalyzeBtnEl = $("reanalyzeBtn");
+  if (reanalyzeBtnEl) reanalyzeBtnEl.onclick = async () => {
+    const btn = reanalyzeBtnEl;
+    if (btn.disabled) return;
+    const label = btn.innerHTML;
+    btn.disabled = true;
+    btn.textContent = "重置中…";
+    try {
+      const res = await fetch("/api/analyze", {
+        method: "POST",
+        headers: { ...marketHeaders(), "content-type": "application/json" },
+        body: JSON.stringify({ full: true }),
+      });
+      const data = await res.json();
+      toast((data && (data.ok ? data.message : data.error)) || "触发全量分析失败");
+      loadState();
+    } catch {
+      toast("触发全量分析失败，请检查服务连接");
+    } finally {
+      setTimeout(() => { btn.innerHTML = label; btn.disabled = aiBusyNow; }, 1200);
     }
   };
 

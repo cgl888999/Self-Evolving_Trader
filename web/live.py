@@ -874,9 +874,10 @@ class LiveEngine:
         if getattr(self, '_save_failed', False):
             with self.lock:
                 self._save_active()
-        if self.paused:
-            self._decision_requested = False
+        # 暂停时只有“立即分析/全量分析”这一次手动请求能穿过；跑完这一次仍然保持暂停
+        if self.paused and not self._decision_requested:
             return 1
+        manual_only = bool(self.paused)   # 暂停中只对最新收盘线做一次手动分析，不消费积压队列
         # 交易桥接只在 worker 线程跑：它会对 runner 状态做回灌（成交/券商平仓），
         # 而 runner 不是线程安全的，放行情线程里会和这里并发改状态。
         _bridge_sync(self)
@@ -886,12 +887,12 @@ class LiveEngine:
             self._new_episode()
             return 0
         with self.lock:
-            if len(self.queue) > MAX_CATCHUP:
+            if not manual_only and len(self.queue) > MAX_CATCHUP:
                 self._offline_end = self.queue[-1]
-            j = self.queue[0] if self.queue else None
+            j = None if manual_only else (self.queue[0] if self.queue else None)
             df = self.m15
         if j is None:
-            if self._check_live_execution(df):
+            if not manual_only and self._check_live_execution(df):
                 return 0
             if not self._decision_requested:
                 return 0.5
@@ -924,11 +925,18 @@ class LiveEngine:
             self._order_window = None
             if getattr(self, '_intrabar_fill', None) is not None and self._intrabar_fill['time'] <= bar_t:
                 self._intrabar_fill = None
-            ep = self.runner.ep
-            if ep and ep.steps and ep.steps[-1].get('bar_index') == j and 'decision' in ep.steps[-1]:
-                self._last_action_time = int(df['time'].iloc[j])
             if self.queue and self.queue[0] == j:
                 self.queue.popleft()
+            ep = self.runner.ep
+            last = ep.steps[-1] if (ep and ep.steps) else {}
+            if last.get('bar_index') == j and 'decision' in last:
+                self._last_action_time = int(df['time'].iloc[j])
+                # 手动“立即分析”的请求如果刚好赶上这根收盘，正常流程刚做的决策就是它要的分析，
+                # 标记已满足，别对同一根再调一次模型。
+                if (not self.queue and self._decision_requested
+                        and (last.get('decision') or {}).get('action') not in ('filled', 'auto_exit')
+                        and not (last.get('extra') or {}).get('offline')):
+                    self._decision_requested = False
             self._save_active()
         self._set_busy(False)
         if not passive:
@@ -1053,55 +1061,52 @@ class LiveEngine:
         if msg:
             self._dispatch_feishu([msg], name="feishu-exit-notify")
 
-    def request_analysis(self) -> dict:
-        """「立即分析」：把最近这根已收盘 K 线当成刚收盘，走一次和收盘完全一样的决策流程。
+    def request_analysis(self, full: bool = False) -> dict:
+        """「立即分析」/「全量分析」：不管暂停、跳过、持仓/挂单、这根是否已分析过，
+        都立刻对最新一根已收盘 K 线做一次 AI 分析。
 
-        不绕过任何既有规则：暂停中、正在跳过、已有挂单/持仓、这根已经决策过，都会被挡下来
-        并给出明确原因，而不是静默无反应。
+        full=True：先清空本会话上下文和卡片缓存（这一根按完整数据重新分析），之后再增量更新。
+        手动分析会解除“跳过”状态，但不会改变暂停开关：暂停中只跑这一次，跑完仍保持暂停。
         """
         if self.m15 is None or self.forming is None:
             return {"ok": False, "error": "行情还没准备好，请稍等"}
-        if self.paused:
-            return {"ok": False, "error": "AI 已暂停，先点顶栏的继续再分析"}
-        runner = self.runner
-        if runner is not None and not runner.done:
-            if runner.skip_left:
-                return {"ok": False, "error": f"本局正在跳过 {runner.skip_left} 根，暂不分析"}
-            if runner.phase != "waiting":
-                return {"ok": False, "error": "当前已有挂单或持仓，决策按每根收盘继续推进"}
-            with self.lock:
-                last = int(self.m15["time"].iloc[-1])
-            if self._last_action_time == last:
-                return {"ok": False, "error": "这根 K 线已经分析过了，等下一根收盘"}
+        if full and self.ai is not None:
+            self.ai.reset_conversation(refresh_cards=True)
         with self.lock:
             self._decision_requested = True
         self._worker_wakeup.set()
-        return {"ok": True, "message": "已请求立即分析"}
+        return {"ok": True, "message": "已清空上下文，正在立即全量分析" if full
+                else "正在立即分析"}
 
     def _decide_latest_close(self, df):
-        """仅绕过等区间，不绕过暂停、跳过或已处理的收盘线。"""
+        """手动「立即分析」：不管暂停、跳过、持仓/挂单，都对最新收盘线做一次 AI 决策。"""
         j = len(df) - 1
         stamp = int(df['time'].iloc[j])
-        if self.runner.phase != 'waiting' or stamp == self._last_action_time:
+        runner = self.runner
+        if runner is None or runner.done:
             return
         ctx = df.tail(C.CONTEXT_BARS).reset_index(drop=True)
         self._set_busy(True, '手动模拟决策')
-        previous_order = (dataclasses.replace(self.runner.state.pending)
-                          if self.runner.state.pending is not None else None)
-        previous_position = (dataclasses.replace(self.runner.state.position)
-                             if self.runner.state.position is not None else None)
+        previous_order = (dataclasses.replace(runner.state.pending)
+                          if runner.state.pending is not None else None)
+        previous_position = (dataclasses.replace(runner.state.position)
+                             if runner.state.position is not None else None)
         try:
-            dec = self.ai.decide(ctx, self.runner.state, phase='manual')
+            dec = self.ai.decide(ctx, runner.state, phase='manual')
             with self.lock:
                 switching = self.switch_req and any(self.switch_req[k] != getattr(self, k)
                                                     for k in ('source', 'symbol', 'interval'))
-                if self.paused or switching or self.queue or int(self.m15['time'].iloc[-1]) != stamp:
-                    self.error = '行情或运行状态已变化，手动决策未执行'
+                if switching or int(self.m15['time'].iloc[-1]) != stamp:
+                    self.error = '行情已变化，手动决策未执行'
                     return
-                if not self.runner.commit_decision(df, j, dec, manual=True):
+                # 用户明确要求立即分析：结束“跳过”状态，按正常激活的局处理
+                if runner.skip_left or not runner.active:
+                    runner.skip_left = 0
+                    runner.active = True
+                if not runner.commit_decision(df, j, dec, manual=True):
                     return
                 self._last_action_time = stamp
-                if self.runner.state.pending is not None:
+                if runner.state.pending is not None:
                     # 当前未收盘线可能早在挂单前就触价，不能整根用于成交判断。
                     self._order_window = {'time': stamp + self.tf_sec, 'baseline': dict(self.forming or {}),
                                           'bar': None}
@@ -1109,7 +1114,7 @@ class LiveEngine:
             self._notify_step_events(
                 previous_order=previous_order,
                 previous_position=previous_position,
-                previous_done=False,
+                previous_done=runner.done,
                 previous_half_closed=bool(previous_position and previous_position.half_closed),
                 bar_close=float(df['close'].iloc[j]),
             )
@@ -1254,6 +1259,7 @@ class LiveEngine:
 
     def _prepare_ai(self, df, last_idx: int):
         """建好 AIDecider + runner（开局 plan 之前）。调用方已持锁或在单线程里。"""
+        prev_ai = getattr(self, "ai", None)   # 新一局 = 新会话：把上一段的轮数留给页面显示
         self._order_window = None
         self._intrabar_fill = None
         provider = CARDS.make_provider()
@@ -1272,6 +1278,14 @@ class LiveEngine:
                             max_tokens_plan=None, max_tokens_decide=None)
         self.ai.symbol = getattr(self, "symbol", "")   # 交易日开盘重置按品种/周期的服务器时区算
         self.ai.interval = getattr(self, "interval", "")
+        if prev_ai is not None:
+            # 上一段还在走时按本会话计；已经重置过就沿用它记下的上一次会话轮数
+            try:
+                self.ai._last_session_rounds = max(
+                    int(getattr(prev_ai, "_session_rounds", 0) or 0),
+                    int(prev_ai.last_session_rounds() or 0))
+            except Exception:
+                pass
         self.ai.stream_open = self._open_stream      # 一根K线决策开始时开一段
         self.ai.stream_factory = self._make_sink     # 每次调用模型写入当前段，重试并进来
         self.ai.stream_end = self._flush_stream
@@ -1736,6 +1750,8 @@ class LiveEngine:
                        "skip_left": r.skip_left if r else 0,
                         "queue": len(self.queue),
                         "recovering": sum(j <= self._offline_end for j in self.queue),
+                        "rounds": (self.ai.session_rounds() if self.ai else 0),
+                        "last_rounds": (self.ai.last_session_rounds() if self.ai else 0),
                         "cache_hit": (self.ai.usage.get("cache_hit", 0) if self.ai else 0),
                         "cache_miss": (self.ai.usage.get("cache_miss", 0) if self.ai else 0)},
                 "episode": {"id": r.episode_id if r else None,
