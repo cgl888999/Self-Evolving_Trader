@@ -133,6 +133,7 @@ CARD_PROMPT_AFTER = 0           # “之后发生”截断字数；0 = 不截断
 # 前缀保持不变，DeepSeek 的前缀缓存可以覆盖卡片和全部历史；卡片内容不压缩、不摘要。
 PROMPT_DELTA_MODE = True
 PROMPT_DELTA_RESET_BARS = 10   # 每多少根决策重置一次完整上下文（实测 152k token，20 根历史可能接近上限，先用 10）
+PROMPT_DELTA_MAX_CHARS = 300000  # 增量历史硬上限（字符）；超过就强制重置，防止误把 RESET_BARS 设成 0/过大
 COMPRESS_TRIGGER = 45          # 某周期盈利卡或亏损卡攒到这个数 -> 压缩一次
 COMPRESS_KEEP = 30            # 压缩后每侧留几张（让 AI 选）
 OVERLAP_EXCLUDE_DAYS = 0        # 0 = 关闭时间窗口排除；>0 时排除与当前局前后各 N 天重叠的卡

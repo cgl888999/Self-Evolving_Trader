@@ -347,11 +347,14 @@ class AIDecider:
             system = P.decide_system()
             reset_bars = int(getattr(C, "PROMPT_DELTA_RESET_BARS", 0) or 0)
             window_start = int(ctx["time"].iloc[0])
+            max_chars = int(getattr(C, "PROMPT_DELTA_MAX_CHARS", 0) or 0)
+            convo_chars = sum(len(m.get("content") or "") for m in self._convo)
             reset = (not self._convo_ready
                      or self._convo_system != system
                      or self._convo_cycle != cycle
                      or self._convo_cards != cards_text
                      or (reset_bars > 0 and self._convo_bars >= reset_bars)
+                     or (max_chars > 0 and len(system) + convo_chars > max_chars)
                      or (self._last_bar_time is not None and self._last_bar_time < window_start))
             if reset:
                 _, user = P.build_decide_prompt(ctx, state_text, cycle, "", **dec_kw)
