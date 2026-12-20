@@ -211,26 +211,25 @@ class TradingBridge:
             if cur is None:
                 self._place(want)
                 return
-        if self._order_differs(cur, want):
+        want_entry = self._px(want.entry)
+        want_sl, want_tp, _ = self._fit_pending(want, want_entry)
+        if self._order_differs(cur, want, want_sl, want_tp):
             if self._kind_differs(cur, want):
                 self._withdraw(cur, "挂单方向/类型变了")
                 if allow_open:
                     self._place(want)
                 return
-            new_entry = self._px(want.entry)
-            if self._float_diff(cur.get("entry"), new_entry):
+            if self._float_diff(cur.get("entry"), want_entry):
                 # 改价前先看现价还允不允许挂在这个位置，免得券商每轮都拒、日志刷屏
                 ready, why = mt5_trade.pending_entry_ready(self.engine.symbol, want.kind,
-                                                           want.side, new_entry)
+                                                           want.side, want_entry)
                 if not ready:
                     self._say_once(f"挂单暂不能改价（{why}），等价格回到有效区间")
                     return
-            r = mt5_trade.modify_order(cur["ticket"], entry=new_entry,
-                                       sl=self._px(want.sl), tp=self._px(want.tp2))
+            r = mt5_trade.modify_order(cur["ticket"], entry=want_entry, sl=want_sl, tp=want_tp)
             if r.get("ok"):
                 with self._lock:
-                    self._order.update(entry=self._px(want.entry), sl=self._px(want.sl),
-                                       tp=self._px(want.tp2), sig=sig)
+                    self._order.update(entry=want_entry, sl=want_sl, tp=want_tp, sig=sig)
                 return
             if "stops_level" in str(r.get("error") or ""):
                 # 改价被 stops_level 挡住只是暂时状态，保留券商原有挂单，等价格合适再改
@@ -288,6 +287,12 @@ class TradingBridge:
             self._say(f"{e.symbol} 不是该账户的可交易品种，跳过下单")
             return
         entry, sl, tp = self._px(order.entry), self._px(order.sl), self._px(order.tp2)
+        # AI 给的止损/止盈常常比券商 stops_level 要求的距离略近一点（例如 0.47 vs 0.5），
+        # 直接发会被拒并且把模拟挂单撤掉。这里只把止损/止盈向外推到合法距离，
+        # 然后再按调整后的止损计算手数，风险金额和设定值保持一致。
+        sl, tp, fitted = self._fit_pending(order, entry, sl, tp)
+        if fitted:
+            self._say("挂单" + "，".join(fitted) + "（否则会被券商拒单）")
         volume, capped = self._volume(entry, sl)
         if volume is None:
             return
@@ -352,14 +357,21 @@ class TradingBridge:
         with self._lock:
             self._pos.update(sim=True, hold=False)
         self._missing_pos = 0
-        if (self._float_diff(cur.get("sl"), self._px(want.sl))
-                or self._float_diff(cur.get("tp"), self._px(want.tp2))):
-            r = mt5_trade.modify_order(cur["ticket"], sl=self._px(want.sl), tp=self._px(want.tp2))
-            if r.get("ok"):
-                with self._lock:
-                    self._pos.update(sl=self._px(want.sl), tp=self._px(want.tp2))
-            else:
-                self._say_once(f"持仓改单失败：{r.get('error') or r.get('retcode')}")
+        want_sl, want_tp = self._px(want.sl), self._px(want.tp2)
+        if (self._float_diff(cur.get("sl"), want_sl)
+                or self._float_diff(cur.get("tp"), want_tp)):
+            # 持仓的止损/止盈是相对**当前价**校验 stops_level 的：靠得太近时向外推到合法距离，
+            # 免得每轮改单都被拒（券商侧和模拟侧的止损差一点点，比完全挂不上单好得多）
+            fit_sl, fit_tp, _ = mt5_trade.fit_market_stops(self.engine.symbol, want.side,
+                                                           want_sl, want_tp)
+            if (self._float_diff(cur.get("sl"), fit_sl)
+                    or self._float_diff(cur.get("tp"), fit_tp)):
+                r = mt5_trade.modify_order(cur["ticket"], sl=fit_sl, tp=fit_tp)
+                if r.get("ok"):
+                    with self._lock:
+                        self._pos.update(sl=fit_sl, tp=fit_tp)
+                else:
+                    self._say_once(f"持仓改单失败：{r.get('error') or r.get('retcode')}")
         if want.half_closed and not cur["half_done"]:
             self._close_half(cur)
 
@@ -402,9 +414,14 @@ class TradingBridge:
         volume, capped = self._volume(pos.entry, pos.sl)
         if volume is None:
             return
+        # 止损/止盈相对当前价太近会被券商拒（连续被拒还会把这一局作废），先向外推到合法距离
+        sl, tp, fitted = mt5_trade.fit_market_stops(e.symbol, pos.side,
+                                                    self._px(pos.sl), self._px(pos.tp2))
+        if fitted:
+            self._say("市价单" + "，".join(fitted) + "（否则会被券商拒单）")
         magic = mt5_trade.magic_for(e.symbol, e.interval)
         r = mt5_trade.open_market(
-            e.symbol, pos.side, volume, self._px(pos.sl), self._px(pos.tp2),
+            e.symbol, pos.side, volume, sl, tp,
             mt5_trade.comment_for(e.interval, e.symbol, "OPEN"), magic)
         if not r.get("ok"):
             self._open_fail += 1
@@ -416,7 +433,7 @@ class TradingBridge:
         with self._lock:
             self._pos = {"ticket": r["ticket"], "volume": volume,
                          "half_done": bool(getattr(pos, "half_closed", False)),
-                         "sl": self._px(pos.sl), "tp": self._px(pos.tp2),
+                         "sl": sl, "tp": tp,
                          "sim": True, "hold": False}
         if capped:
             self._say("市价单按最小手成交，实际风险高于设定值")
@@ -726,6 +743,14 @@ class TradingBridge:
             return float(value or 0.0)
         return round(float(value), int(digits))
 
+    def _fit_pending(self, order, entry, sl=None, tp=None):
+        """挂单目标价位：按券商 stops_level 把止损/止盈推到相对入场价的合法距离。"""
+        if sl is None:
+            sl = self._px(order.sl)
+        if tp is None:
+            tp = self._px(order.tp2)
+        return mt5_trade.fit_pending_stops(self.engine.symbol, order.side, entry, sl, tp)
+
     def _live_positions(self):
         e = self.engine
         magic = mt5_trade.magic_for(e.symbol, e.interval)
@@ -749,12 +774,16 @@ class TradingBridge:
     def _signature(self, order) -> tuple:
         return (str(order.kind), str(order.side), self._px(order.entry))
 
-    def _order_differs(self, cur, want) -> bool:
+    def _order_differs(self, cur, want, sl=None, tp=None) -> bool:
         # 必须和历史记录里的**已归一化**价位比较，否则模拟局的原始小数会让每轮都判"变了"，
-        # 变成每 1.5 秒改一次单。
+        # 变成每 1.5 秒改一次单。sl/tp 传去掉 stops_level 调整后的目标值，避免每轮重复改单。
+        if sl is None:
+            sl = self._px(want.sl)
+        if tp is None:
+            tp = self._px(want.tp2)
         return (self._float_diff(cur.get("entry"), self._px(want.entry))
-                or self._float_diff(cur.get("sl"), self._px(want.sl))
-                or self._float_diff(cur.get("tp"), self._px(want.tp2)))
+                or self._float_diff(cur.get("sl"), sl)
+                or self._float_diff(cur.get("tp"), tp))
 
     @staticmethod
     def _kind_differs(cur, want) -> bool:

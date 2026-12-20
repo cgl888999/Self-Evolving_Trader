@@ -12,6 +12,7 @@ import pytest
 
 from sim.engine import EpisodeState, Order, Position
 from web import trading_bridge
+from web.mt5_trade import fit_stops
 
 
 class FakeTrade:
@@ -29,6 +30,8 @@ class FakeTrade:
         self.capped = False
         self.fail = set()          # 方法名 -> 让它失败
         self.entry_wait = None     # 非空时 pending_entry_ready 返回 (False, 该原因)
+        self.bid = None            # 有值时 fit_market_stops 按它算最小止损距离
+        self.ask = None
 
     # --- 契约 API ---
     def trading_enabled(self):
@@ -43,6 +46,19 @@ class FakeTrade:
     def symbol_spec(self, symbol):
         return {"digits": 2, "point": 0.01, "vol_min": 0.01, "vol_step": 0.01,
                 "stops_level": 20, "contract_size": 100.0}
+
+    def fit_pending_stops(self, symbol, side, entry, sl, tp):
+        spec = self.symbol_spec(symbol)
+        return fit_stops(side, entry, sl, tp,
+                         spec["stops_level"] * spec["point"], spec["digits"])
+
+    def fit_market_stops(self, symbol, side, sl, tp):
+        if self.bid is None or self.ask is None:
+            return sl, tp, []
+        spec = self.symbol_spec(symbol)
+        ref = self.ask if side == "buy" else self.bid
+        return fit_stops(side, ref, sl, tp,
+                         spec["stops_level"] * spec["point"], spec["digits"])
 
     def calc_volume(self, symbol, sl_distance, risk_money):
         self.calls.append(("calc_volume", symbol, sl_distance, risk_money))
@@ -246,6 +262,58 @@ def test_modify_when_price_changes(env):
     mods = [c for c in env.fake.calls if c[0] == "modify_order"]
     assert len(mods) == 1
     assert mods[0][2:5] == (3602.0, 3582.0, 3682.0)
+
+
+def test_pending_stops_too_close_are_widened_and_no_churn(env):
+    """止损止盈离入场价太近（小于 stops_level）时向外推，而不是被券商拒单后撤掉模拟挂单。"""
+    # 最小距离 20 × 0.01 = 0.2，SL 只有 0.1
+    env.engine.runner.state.pending = _order(kind="limit", side="buy", entry=3600.0,
+                                             sl=3599.9, tp1=3600.5, tp2=3600.15)
+    env.engine.runner.drop_pending = lambda reason="": pytest.fail("不能撤掉模拟挂单")
+    env.bridge.sync()
+    places = [c for c in env.fake.calls if c[0] == "place_pending"]
+    assert len(places) == 1
+    assert places[0][5] == 3599.79          # 入场价 - 0.2 - 一个最小步长
+    assert places[0][6] == 3600.21          # 止盈同样向外推
+    # 手数按调整后的止损距离算，风险金额不变
+    calcs = [c for c in env.fake.calls if c[0] == "calc_volume"]
+    assert abs(calcs[0][2] - (3600.0 - 3599.79)) < 1e-9
+    # 之后不再反复改单（历史记录的是调整后的止损止盈）
+    env.fake.calls.clear()
+    for _ in range(3):
+        env.bridge.sync()
+    assert not any(c[0] in ("modify_order", "place_pending", "cancel_order")
+                   for c in env.fake.calls)
+    assert env.engine.runner.state.pending is not None
+
+
+def test_pending_modify_uses_widened_stops(env):
+    """模拟局把止损挪得离入场价太近时，改单同样用放宽后的价位。"""
+    env.engine.runner.state.pending = _order(kind="limit", side="buy", entry=3600.0,
+                                             sl=3580.0, tp1=3640.0, tp2=3680.0)
+    env.bridge.sync()
+    env.fake.calls.clear()
+    env.engine.runner.state.pending = _order(kind="limit", side="buy", entry=3600.0,
+                                             sl=3599.9, tp1=3640.0, tp2=3680.0)
+    env.bridge.sync()
+    mods = [c for c in env.fake.calls if c[0] == "modify_order"]
+    assert len(mods) == 1
+    assert mods[0][3] == 3599.79
+
+
+def test_position_stops_too_close_to_market_are_widened(env):
+    """持仓止损离现价太近（小于 stops_level）时向外推，避免每轮改单都被券商拒。"""
+    env.fake.bid, env.fake.ask = 3599.8, 3600.0
+    env.engine.runner.state.position = _position(side="buy", entry=3600.0,
+                                                 sl=3599.9, tp2=3680.0)
+    env.bridge.sync()
+    opens = [c for c in env.fake.calls if c[0] == "open_market"]
+    assert len(opens) == 1
+    assert opens[0][4] == 3599.79           # 卖价 3600.0 - 0.2 - 一个最小步长
+    env.fake.calls.clear()
+    for _ in range(3):
+        env.bridge.sync()
+    assert not any(c[0] in ("modify_order", "open_market") for c in env.fake.calls)
 
 
 def test_rejected_pending_is_not_remembered(env):

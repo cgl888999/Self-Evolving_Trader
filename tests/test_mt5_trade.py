@@ -410,6 +410,39 @@ class MT5TradeTests(unittest.TestCase):
         self.assertEqual(mt5_trade.last_errors(), [])
         self.assertEqual(self.fake.requests, [])
 
+    def test_fit_stops_only_widens_when_too_close(self):
+        # 最小距离 0.2、digits=2：离得太近就向外推一个最小步长
+        sl, tp, notes = mt5_trade.fit_stops("buy", 2000.0, 1999.95, 2000.05, 0.2, 2)
+        self.assertEqual((sl, tp), (1999.79, 2000.21))
+        self.assertEqual(notes, ["止损 1999.95→1999.79", "止盈 2000.05→2000.21",
+                                 "按券商 stops_level 最小距离 0.2"])
+        # 已经合法就不动
+        self.assertEqual(mt5_trade.fit_stops("buy", 2000.0, 1990.0, 2010.0, 0.2, 2),
+                         (1990.0, 2010.0, []))
+        # 止损/止盈在入场价错误的一侧属于数据错误：原样返回，交给校验拒单，不能悄悄改成合法
+        self.assertEqual(mt5_trade.fit_stops("buy", 2000.0, 2001.0, 1999.0, 0.2, 2),
+                         (2001.0, 1999.0, []))
+        # 卖单方向反过来
+        sl, tp, _ = mt5_trade.fit_stops("sell", 2000.0, 2000.05, 1999.9, 0.2, 2)
+        self.assertEqual((sl, tp), (2000.21, 1999.79))
+
+    def test_fit_stops_lets_pending_and_market_orders_place(self):
+        # AI 给的止损只离入场价 0.17（小于 stops_level 的 0.2）：原样发会被拒
+        res = mt5_trade.place_pending("XAUUSD", "stop", "buy", 2010.0, 2009.83, 2020.0,
+                                      0.01, "SET 15m XAUUSD", 770105)
+        self.assertFalse(res["ok"])
+        sl, tp, notes = mt5_trade.fit_pending_stops("XAUUSD", "buy", 2010.0, 2009.83, 2020.0)
+        self.assertEqual(sl, 2009.79)
+        self.assertTrue(notes)
+        res = mt5_trade.place_pending("XAUUSD", "stop", "buy", 2010.0, sl, tp,
+                                      0.01, "SET 15m XAUUSD", 770105)
+        self.assertTrue(res["ok"], res)
+        # 市价单/持仓：按当前价（买单 ask）校验，同样向外推
+        self.assertEqual(mt5_trade.fit_market_stops("XAUUSD", "buy", 2000.15, 2010.0)[:2],
+                         (1999.99, 2010.0))
+        self.assertEqual(mt5_trade.fit_market_stops("XAUUSD", "buy", 1990.0, 2010.0)[:2],
+                         (1990.0, 2010.0))
+
     def test_symbol_select_failure_rejected(self):
         self.fake.select_fail.add("XAUUSD")
         res = mt5_trade.open_market("XAUUSD", "buy", 0.01, 1990.0, 2010.0, "SET 15m XAUUSD", 770104)

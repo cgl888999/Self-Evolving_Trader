@@ -867,6 +867,85 @@ def _min_stop_distance(info):
     return stops_level * point
 
 
+def _fit_stop_price(price, ref, below, min_dist, digits):
+    """把单个价位推到距 ref 至少 min_dist 的合法一侧；本来就合法就原样返回。
+
+    below=True 表示该价位应在 ref 下方（买单止损 / 卖单止盈）。
+    价位在 ref 错误的一侧时原样返回（那是数据有问题，交给校验直接拒单，不能悄悄改成合法）。
+    需要调整时向外多让一个最小价格步长，避免浮点误差刚好卡在 stops_level 边界上被券商拒。
+    """
+    if not price or min_dist <= 0 or ref <= 0:
+        return price
+    eps = 1e-9
+    step = 10 ** (-int(digits)) if digits and int(digits) > 0 else 0.0
+    if below:
+        if price >= ref - eps or price <= ref - min_dist + eps:
+            return price
+        target = ref - min_dist - step
+        val = round(math.floor(target / step + 1e-9) * step, int(digits)) if step > 0 else target
+        while step > 0 and ref - val < min_dist - eps:
+            val = round(val - step, int(digits))
+        return val
+    if price <= ref + eps or price >= ref + min_dist - eps:
+        return price
+    target = ref + min_dist + step
+    val = round(math.ceil(target / step - 1e-9) * step, int(digits)) if step > 0 else target
+    while step > 0 and val - ref < min_dist - eps:
+        val = round(val + step, int(digits))
+    return val
+
+
+def fit_stops(side, ref_price, sl, tp, min_dist, digits):
+    """按券商 stops_level 把止损/止盈推到最小合法距离（只向外放宽，不收窄风险）。
+
+    side: buy/sell；ref_price: 挂单传入场价，市价单传成交参考价（买单 ask / 卖单 bid）。
+    返回 (sl, tp, notes)：notes 是调整说明，未调整时为空列表。
+    """
+    side = str(side or "").strip().lower()
+    if side not in ("buy", "sell"):
+        return sl, tp, []
+    sl = float(sl or 0)
+    tp = float(tp or 0)
+    ref = float(ref_price or 0)
+    buy = side == "buy"
+    new_sl = _fit_stop_price(sl, ref, buy, min_dist, digits)
+    new_tp = _fit_stop_price(tp, ref, not buy, min_dist, digits)
+    notes = []
+    if new_sl != sl:
+        notes.append(f"止损 {sl:g}→{new_sl:g}")
+    if new_tp != tp:
+        notes.append(f"止盈 {tp:g}→{new_tp:g}")
+    if notes and min_dist > 0:
+        notes.append(f"按券商 stops_level 最小距离 {min_dist:g}")
+    return new_sl, new_tp, notes
+
+
+def fit_pending_stops(symbol, side, entry, sl, tp):
+    """挂单：按 stops_level 把止损/止盈推到相对入场价的合法距离。读不到规格时原样返回。"""
+    try:
+        with _lock:
+            mt5 = terminal()
+            info = _require_symbol(mt5, symbol)
+            return fit_stops(side, entry, sl, tp, _min_stop_distance(info),
+                             _int_field(info, "digits"))
+    except Exception:
+        return sl, tp, []
+
+
+def fit_market_stops(symbol, side, sl, tp):
+    """市价单/持仓：按 stops_level 把止损/止盈推到相对当前价的合法距离。"""
+    try:
+        with _lock:
+            mt5 = terminal()
+            info = _require_symbol(mt5, symbol)
+            bid, ask = _tick(mt5, symbol)
+            ref = ask if str(side or "").strip().lower() == "buy" else bid
+            return fit_stops(side, ref, sl, tp, _min_stop_distance(info),
+                             _int_field(info, "digits"))
+    except Exception:
+        return sl, tp, []
+
+
 def _filling_candidates(mt5, info):
     """按 symbol_info.filling_mode 位标志选填充方式：IOC(2) 优先，其次 FOK(1)，兜底 RETURN。
 
