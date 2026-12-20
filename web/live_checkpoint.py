@@ -94,7 +94,14 @@ def restore(engine, path, fresh):
     for k in AI_FIELDS:
         # 老存档只有 around_time/last_cycle/usage，其余字段保留 AIDecider 的默认值，
         # 下一根会自动走完整上下文。
-        if k in data['ai']:
+        if k not in data['ai']:
+            continue
+        if k == 'usage':
+            # 老 usage 没有 cache_hit/cache_miss，直接替换会让下一次累计 KeyError。
+            usage = {"prompt": 0, "completion": 0, "calls": 0, "cache_hit": 0, "cache_miss": 0}
+            usage.update(data['ai'].get('usage') or {})
+            engine.ai.usage = usage
+        else:
             setattr(engine.ai, k, data['ai'][k])
     # 直接复用存档里的卡片块，重启后第一根不用重新选卡，也不会因为行情快照不同
     # 把卡片前缀换掉导致缓存 miss。

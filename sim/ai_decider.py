@@ -170,6 +170,9 @@ class AIDecider:
             self.stream_end()
 
     def _acc(self, usage):
+        # 老检查点恢复的 usage 可能没有 cache_hit/cache_miss 键，不能直接累加。
+        for key in ("prompt", "completion", "calls", "cache_hit", "cache_miss"):
+            self.usage.setdefault(key, 0)
         self.usage["prompt"] += usage.get("prompt_tokens", 0)
         self.usage["completion"] += usage.get("completion_tokens", 0)
         hit, miss = llm.cache_tokens(usage)

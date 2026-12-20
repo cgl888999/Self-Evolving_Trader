@@ -132,3 +132,13 @@ def test_cards_frozen_within_same_cycle_segment(monkeypatch):
     assert calls == ["震荡区间", "震荡区间"]
     # 周期变了立即重选
     assert ai._cards_for("上涨通道") == "cards-3"
+
+
+def test_usage_accumulator_handles_legacy_checkpoint_keys():
+    """旧检查点恢复的 usage 只有 prompt/completion/calls，累计缓存数不能 KeyError。"""
+    ai = AIDecider()
+    ai.usage = {"prompt": 10, "completion": 2, "calls": 1}
+    ai._acc({"prompt_tokens": 5, "completion_tokens": 1,
+             "prompt_cache_hit_tokens": 4, "prompt_cache_miss_tokens": 1})
+    assert ai.usage == {"prompt": 15, "completion": 3, "calls": 2,
+                        "cache_hit": 4, "cache_miss": 1}
