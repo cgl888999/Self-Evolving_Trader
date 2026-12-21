@@ -4,12 +4,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import random
 import threading
 import time
 from pathlib import Path
 import httpx
 
 from . import request_policy, free_pool, _channels
+from . import config as _cfg
 from .config import DATA_DIR as _DATA_DIR
 
 logger = logging.getLogger(__name__)
@@ -119,6 +121,157 @@ def _key(base: str) -> str:
 _load_overrides()
 
 
+# ---------------- 上游并发闸门 + 429/5xx 重试 ----------------
+
+_RETRYABLE_HTTP = (429, 500, 502, 503, 504)
+_STREAM_TRANSPORT_ATTEMPTS = 3      # 流被对端中途掐断的重试次数
+_UPSTREAM_BUSY_ATTEMPTS = 6         # 上游 429/5xx（繁忙、套餐并发满）的重试次数
+
+
+class _UpstreamHTTPError(RuntimeError):
+    """上游返回非 200：保留状态码/正文，供重试与并发自适应判断。"""
+
+    def __init__(self, status_code: int, raw: bytes, retry_after: float = 0.0):
+        super().__init__(f"HTTP {status_code}: {raw[:200]!r}")
+        self.status_code = int(status_code)
+        self.raw = bytes(raw or b"")
+        self.retry_after = float(retry_after or 0.0)
+
+    @property
+    def body_text(self) -> str:
+        return self.raw.decode("utf-8", "replace")
+
+    @property
+    def concurrency_limited(self) -> bool:
+        """是否“套餐并发已达上限”这类：上游按套餐计并发，可能比本地设置更严。"""
+        text = self.body_text.lower()
+        return ("concurrency" in text and "limit" in text) or "套餐并发" in self.body_text
+
+
+class _UpstreamLimiter:
+    """进程级上游请求并发闸门（所有真正发往模型的 HTTP 请求都经过这里）。
+
+    - 在飞请求数 ≤ C.MAX_CONCURRENT_AI（0 = 不限制）。分析闸门只数“分析任务”，
+      这里兜底数“真正在飞的 HTTP 请求”：经验卡压缩等不在分析闸门里的调用也算进来。
+    - 上游报“套餐并发已达上限”时，说明它的并发计数比本地设置更严（套餐本身更低、
+      同一 key 在别处也在用、或前面被掐断的请求还在服务端生成）：立刻把上限收紧到
+      当时其余在飞请求数，并全局暂停一会儿；COOLDOWN_S 秒后自动恢复到设置值。
+    """
+
+    COOLDOWN_S = 180.0
+    MIN_PAUSE_S = 2.0
+    MAX_PAUSE_S = 60.0
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._inflight = 0
+        self._cap = 0             # 自适应上限；0 = 不收缩（只看配置）
+        self._cap_until = 0.0
+        self._pause_until = 0.0
+
+    def _limit(self) -> int:
+        configured = int(getattr(_cfg, "MAX_CONCURRENT_AI", 0) or 0)
+        if configured <= 0:
+            return 0
+        if self._cap and time.monotonic() >= self._cap_until:
+            self._cap = 0
+        return min(configured, self._cap) if self._cap else configured
+
+    def acquire(self) -> None:
+        with self._cond:
+            while True:
+                now = time.monotonic()
+                limit = self._limit()
+                free = limit <= 0 or self._inflight < limit
+                if free and now >= self._pause_until:
+                    self._inflight += 1
+                    return
+                timeout = 0.2
+                if self._pause_until > now:
+                    timeout = min(timeout, max(0.01, self._pause_until - now))
+                self._cond.wait(timeout=timeout)
+
+    def release(self) -> None:
+        with self._cond:
+            if self._inflight > 0:
+                self._inflight -= 1
+            self._cond.notify_all()
+
+    def note_concurrency_limit(self, pause_s: float = 0.0) -> None:
+        """上游说套餐并发满了：有别的请求在飞就把上限收紧到那个数，并全局暂停一会儿。"""
+        with self._cond:
+            now = time.monotonic()
+            cur = self._inflight
+            if cur > 0:
+                cap = cur
+                if self._cap and now < self._cap_until:
+                    cap = min(cap, self._cap)
+                self._cap = max(1, cap)
+                self._cap_until = now + self.COOLDOWN_S
+            else:
+                cap = self._cap if (self._cap and now < self._cap_until) else 0
+            pause = max(float(pause_s or 0.0), self.MIN_PAUSE_S)
+            self._pause_until = max(self._pause_until, now + min(pause, self.MAX_PAUSE_S))
+            self._cond.notify_all()
+        if cap:
+            logger.warning("上游提示套餐并发已满：并发上限临时降到 %d（设置 %s），%.0f 秒后恢复",
+                           cap, getattr(_cfg, "MAX_CONCURRENT_AI", 0), self.COOLDOWN_S)
+        else:
+            logger.warning("上游提示套餐并发已满：暂停 %.0f 秒后重试", min(pause, self.MAX_PAUSE_S))
+
+    def reset(self) -> None:
+        with self._cond:
+            self._inflight = 0
+            self._cap = 0
+            self._cap_until = 0.0
+            self._pause_until = 0.0
+            self._cond.notify_all()
+
+    @property
+    def inflight(self) -> int:
+        with self._cond:
+            return self._inflight
+
+    @property
+    def cap(self) -> int:
+        with self._cond:
+            return self._limit()
+
+
+_UPSTREAM = _UpstreamLimiter()
+
+
+class _upstream_slot:
+    """with 语法占一个上游请求名额，退出时归还（睡眠重试期间不占名额）。"""
+
+    def __enter__(self):
+        _UPSTREAM.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        _UPSTREAM.release()
+        return False
+
+
+def _retry_after(resp) -> float:
+    """读响应头 Retry-After（秒），读不到返回 0。"""
+    try:
+        value = float((resp.headers or {}).get("retry-after") or 0)
+        return value if value > 0 else 0.0
+    except (TypeError, ValueError, AttributeError):
+        return 0.0
+
+
+def _busy_delay(fail_no: int, exc: "_UpstreamHTTPError") -> float:
+    """上游 429/5xx 第 fail_no 次失败后的等待秒数；套餐并发满等得更久，带一点抖动。"""
+    base = min(20.0, 2.0 * fail_no)
+    if exc.concurrency_limited:
+        base = max(base, min(30.0, 3.0 * fail_no))
+    if exc.retry_after > 0:
+        base = max(base, min(60.0, exc.retry_after))
+    return base + random.uniform(0.0, min(1.5, base * 0.25))
+
+
 def _apply_request_options(payload: dict, effort: str) -> None:
     enabled = effort != "off"
     payload.pop("temperature", None)
@@ -134,8 +287,9 @@ def _post_primary(payload: dict, base: str, retries: int = 3):
     last = None
     for attempt in range(retries):
         try:
-            r = httpx.post(f"{base}/chat/completions", headers=headers,
-                           json=payload, timeout=120)
+            with _upstream_slot():
+                r = httpx.post(f"{base}/chat/completions", headers=headers,
+                               json=payload, timeout=120)
             if r.status_code == 200:
                 d = r.json()
                 choice = d["choices"][0]
@@ -143,11 +297,15 @@ def _post_primary(payload: dict, base: str, retries: int = 3):
                 return (message.get("content") or "", d.get("usage", {}),
                         choice.get("finish_reason"),
                         len(message.get("reasoning_content") or ""))
-            last = f"HTTP {r.status_code}: {r.text[:200]}"
+            err = _UpstreamHTTPError(r.status_code, r.content[:400], _retry_after(r))
+            last = str(err)
             if r.status_code in (429, 524, 500, 502, 503):
-                time.sleep(2 * (attempt + 1))
+                delay = _busy_delay(attempt + 1, err)
+                if err.concurrency_limited:
+                    _UPSTREAM.note_concurrency_limit(delay)
+                time.sleep(delay)
                 continue
-            raise RuntimeError(last)
+            raise err
         except httpx.RequestError as e:
             last = f"网络错误: {e}"
             time.sleep(2 * (attempt + 1))
@@ -155,63 +313,80 @@ def _post_primary(payload: dict, base: str, retries: int = 3):
 
 
 def _stream_chat(payload, base, sink, diagnostics=None):
+    """流式请求：限制在飞并发，传输中断与上游 429/5xx 都退避重试。"""
     import json as _json
     headers = {"content-type": "application/json",
                "authorization": f"Bearer {_key(base)}"}
     diag = diagnostics if diagnostics is not None else {}
-    attempts = 3
-    last_err = None
-    for attempt in range(attempts):
+    transport_fails = 0
+    busy_fails = 0
+    while True:
         content, usage = [], {}
         diag.update(finish_reason=None, reasoning_chars=0, content_chars=0,
                     termination="error")
         try:
-            with httpx.stream("POST", f"{base}/chat/completions", headers=headers,
-                              json=payload, timeout=180) as r:
-                if r.status_code != 200:
-                    raise RuntimeError(f"HTTP {r.status_code}: {r.read()[:200]!r}")
-                for line in r.iter_lines():
-                    if not line or not line.startswith("data:"):
-                        continue
-                    data = line[5:].strip()
-                    if data == "[DONE]":
-                        diag["termination"] = "done"
-                        break
-                    try:
-                        chunk = _json.loads(data)
-                    except _json.JSONDecodeError:
-                        continue
-                    if chunk.get("usage"):
-                        usage = chunk["usage"]
-                    for ch in chunk.get("choices", []):
-                        if ch.get("finish_reason") is not None:
-                            diag["finish_reason"] = ch["finish_reason"]
-                        delta = ch.get("delta") or {}
-                        rc = delta.get("reasoning_content")
-                        if rc:
-                            diag["reasoning_chars"] += len(rc)
-                            if sink:
-                                sink(rc, "reasoning")
-                        c = delta.get("content")
-                        if c:
-                            diag["content_chars"] += len(c)
-                            content.append(c)
-                            if sink:
-                                sink(c, "content")
-                else:
-                    diag["termination"] = "eof"
+            with _upstream_slot():
+                with httpx.stream("POST", f"{base}/chat/completions", headers=headers,
+                                  json=payload, timeout=180) as r:
+                    if r.status_code != 200:
+                        raise _UpstreamHTTPError(r.status_code, r.read()[:400], _retry_after(r))
+                    for line in r.iter_lines():
+                        if not line or not line.startswith("data:"):
+                            continue
+                        data = line[5:].strip()
+                        if data == "[DONE]":
+                            diag["termination"] = "done"
+                            break
+                        try:
+                            chunk = _json.loads(data)
+                        except _json.JSONDecodeError:
+                            continue
+                        if chunk.get("usage"):
+                            usage = chunk["usage"]
+                        for ch in chunk.get("choices", []):
+                            if ch.get("finish_reason") is not None:
+                                diag["finish_reason"] = ch["finish_reason"]
+                            delta = ch.get("delta") or {}
+                            rc = delta.get("reasoning_content")
+                            if rc:
+                                diag["reasoning_chars"] += len(rc)
+                                if sink:
+                                    sink(rc, "reasoning")
+                            c = delta.get("content")
+                            if c:
+                                diag["content_chars"] += len(c)
+                                content.append(c)
+                                if sink:
+                                    sink(c, "content")
+                    else:
+                        diag["termination"] = "eof"
             return "".join(content), usage
+        except _UpstreamHTTPError as exc:
+            # 上游繁忙（429 套餐并发满 / 502 线路暂不可用 / 503 等）：退避重试，
+            # 别让一次短暂碰撞把整次分析直接判失败。
+            if exc.status_code not in _RETRYABLE_HTTP or busy_fails + 1 >= _UPSTREAM_BUSY_ATTEMPTS:
+                raise
+            busy_fails += 1
+            delay = _busy_delay(busy_fails, exc)
+            if exc.concurrency_limited:
+                _UPSTREAM.note_concurrency_limit(max(exc.retry_after, delay))
+            reason = "套餐并发已满" if exc.concurrency_limited else "上游暂时不可用"
+            logger.warning("上游返回 HTTP %d（%s），%.1f 秒后重试 %d/%d", exc.status_code,
+                           reason, delay, busy_fails, _UPSTREAM_BUSY_ATTEMPTS - 1)
+            if sink:
+                sink(f"\n\n（{reason} HTTP {exc.status_code}，{delay:.0f} 秒后自动重试）\n\n",
+                     "reasoning")
+            time.sleep(delay)
         except httpx.TransportError as exc:
             # 流被对端/网关中途掐断（常见：incomplete chunked read、读超时）——
             # 换一次连接重来，别把整次分析直接判失败。
-            last_err = exc
-            if attempt + 1 >= attempts:
+            if transport_fails + 1 >= _STREAM_TRANSPORT_ATTEMPTS:
                 raise
-            logger.debug("流式连接中断（%s），第 %d 次重试", type(exc).__name__, attempt + 1)
+            transport_fails += 1
+            logger.debug("流式连接中断（%s），第 %d 次重试", type(exc).__name__, transport_fails)
             if sink:
                 sink("\n\n（连接中断，正在重试本次请求）\n\n", "reasoning")
-            time.sleep(1.5 * (attempt + 1))
-    raise last_err
+            time.sleep(1.5 * transport_fails)
 
 
 def _messages(system: str, user: str, stable_user: str = "",
@@ -306,8 +481,9 @@ def chat(system: str, user: str, max_tokens: int | None = 2048,
     last = None
     for attempt in range(retries):
         try:
-            r = httpx.post(f"{base}/chat/completions", headers=headers,
-                           json=payload, timeout=120)
+            with _upstream_slot():
+                r = httpx.post(f"{base}/chat/completions", headers=headers,
+                               json=payload, timeout=120)
             if r.status_code == 200:
                 d = r.json()
                 choice = d["choices"][0]
@@ -318,11 +494,15 @@ def chat(system: str, user: str, max_tokens: int | None = 2048,
                                        reasoning_chars=len(message.get("reasoning_content") or ""),
                                        content_chars=len(content))
                 return content, d.get("usage", {})
-            last = f"HTTP {r.status_code}: {r.text[:200]}"
+            err = _UpstreamHTTPError(r.status_code, r.content[:400], _retry_after(r))
+            last = str(err)
             if r.status_code in (429, 524, 500, 502, 503):
-                time.sleep(2 * (attempt + 1))
+                delay = _busy_delay(attempt + 1, err)
+                if err.concurrency_limited:
+                    _UPSTREAM.note_concurrency_limit(delay)
+                time.sleep(delay)
                 continue
-            raise RuntimeError(last)
+            raise err
         except httpx.RequestError as e:
             last = f"网络错误: {e}"
             time.sleep(2 * (attempt + 1))
@@ -341,7 +521,6 @@ def chat_stream(system: str, user: str, max_tokens: int | None = 2048,
                 history: list[dict] | None = None) -> tuple[str, dict]:
     """流式对话：边收边把片段喂给 on_piece(piece, kind)。返回 (正文, usage)。
     正文只取 content（思考只用于展示）。失败抛异常由上层兜底。"""
-    import json as _json
     sink = on_piece or STREAM_SINK
     payload = {
         "model": _model(),
@@ -404,59 +583,8 @@ def chat_stream(system: str, user: str, max_tokens: int | None = 2048,
             raise primary_error
         finally:
             stop.set()
-    headers = {"content-type": "application/json", "authorization": f"Bearer {_key(base)}"}
-    diag = diagnostics if diagnostics is not None else {}
-    attempts = 3
-    last_err = None
-    for attempt in range(attempts):
-        content, usage = [], {}
-        diag.update(finish_reason=None, reasoning_chars=0, content_chars=0, termination="error")
-        try:
-            with httpx.stream("POST", f"{base}/chat/completions", headers=headers,
-                              json=payload, timeout=180) as r:
-                if r.status_code != 200:
-                    raise RuntimeError(f"HTTP {r.status_code}: {r.read()[:200]!r}")
-                for line in r.iter_lines():
-                    if not line or not line.startswith("data:"):
-                        continue
-                    data = line[5:].strip()
-                    if data == "[DONE]":
-                        diag["termination"] = "done"
-                        break
-                    try:
-                        chunk = _json.loads(data)
-                    except _json.JSONDecodeError:
-                        continue
-                    if chunk.get("usage"):
-                        usage = chunk["usage"]
-                    for ch in chunk.get("choices", []):
-                        if ch.get("finish_reason") is not None:
-                            diag["finish_reason"] = ch["finish_reason"]
-                        delta = ch.get("delta") or {}
-                        rc = delta.get("reasoning_content")
-                        if rc:
-                            diag["reasoning_chars"] += len(rc)
-                            if sink:
-                                sink(rc, "reasoning")
-                        c = delta.get("content")
-                        if c:
-                            diag["content_chars"] += len(c)
-                            content.append(c)
-                            if sink:
-                                sink(c, "content")
-                else:
-                    diag["termination"] = "eof"
-            return "".join(content), usage
-        except httpx.TransportError as exc:
-            # 流被对端/网关中途掐断（incomplete chunked read、读超时等）：换连接重试，别直接判失败
-            last_err = exc
-            if attempt + 1 >= attempts:
-                raise
-            logger.debug("流式连接中断（%s），第 %d 次重试", type(exc).__name__, attempt + 1)
-            if sink:
-                sink("\n\n（连接中断，正在重试本次请求）\n\n", "reasoning")
-            time.sleep(1.5 * (attempt + 1))
-    raise last_err
+    # 普通（自定义 base）分支：和主链路共用同一套重试/并发闸门
+    return _stream_chat(payload, base, sink, diagnostics)
 
 
 def extract_json(text: str) -> dict:
