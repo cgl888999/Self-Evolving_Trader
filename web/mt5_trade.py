@@ -1352,13 +1352,15 @@ def modify_order(ticket, entry=None, sl=None, tp=None):
                 bid, ask = _tick(mt5, symbol)
                 min_dist = _min_stop_distance(info)
                 digits = _int_field(info, "digits")
-                if entry is not None:
+                # 只有入场价真的变了才按现价校验入场价；只改止损/止盈时传上来的入场价
+                # 没变，现价贴近触发价（不足 stops_level）不应把纯止损/止盈修改也拒掉。
+                entry_changed = entry is not None and abs(new_price - old_price) > 1e-9
+                if entry_changed:
                     _check_entry(kind, side, new_price, bid, ask, min_dist, digits)
-                    # 入场价变了，原有止损止盈也要按新入场价重新校验
-                    _check_stops(side, new_price, new_sl, new_tp, min_dist, "挂单", digits)
-                else:
-                    _check_stops(side, new_price, new_sl, new_tp, min_dist, "挂单", digits,
-                                 check_sl=sl is not None, check_tp=tp is not None)
+                # 入场价变了，原有止损止盈也要按新入场价重新校验
+                _check_stops(side, new_price, new_sl, new_tp, min_dist, "挂单", digits,
+                             check_sl=sl is not None or entry_changed,
+                             check_tp=tp is not None or entry_changed)
                 magic = _int_field(order, "magic", 0)
                 request = {
                     "action": _const(mt5, "TRADE_ACTION_MODIFY", 7),

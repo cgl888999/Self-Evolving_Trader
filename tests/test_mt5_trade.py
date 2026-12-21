@@ -502,6 +502,25 @@ class MT5TradeTests(unittest.TestCase):
         self.assertEqual(pos_same["retcode"], 10025)
         self.assertEqual(mt5_trade.last_errors(), [])
 
+    def test_modify_pending_stops_only_ignores_entry_proximity(self):
+        # 现价贴近卖出突破单触发价（不足 stops_level）时，只改止损/止盈仍应成功；
+        # 但真要把入场价改到这个位置仍然按 stops_level 拒绝。
+        magic = mt5_trade.magic_for("XAUUSD", "15m")
+        res = mt5_trade.place_pending("XAUUSD", "stop", "sell", 1990.0, 1995.0, 1980.0,
+                                      0.01, "SET 15m XAUUSD", magic)
+        self.assertTrue(res["ok"], res)
+        ticket = res["ticket"]
+        self.fake.ticks["XAUUSD"] = SimpleNamespace(bid=1990.182, ask=1990.382)
+        # 只改止损/止盈（入场价保持 1990 不变）—— 本地不再拿现价校验入场价
+        mod = mt5_trade.modify_order(ticket, entry=1990.0, sl=1996.0, tp=1985.0)
+        self.assertTrue(mod["ok"], mod)
+        order = mt5_trade.pending_orders(magic)[0]
+        self.assertEqual((order["price_open"], order["sl"], order["tp"]), (1990.0, 1996.0, 1985.0))
+        # 改入场价则必须满足 stops_level
+        bad = mt5_trade.modify_order(ticket, entry=1991.0, sl=1996.0, tp=1985.0)
+        self.assertFalse(bad["ok"])
+        self.assertIn("stops_level", bad["error"])
+
     def test_modify_cancel_close_flow(self):
         magic = mt5_trade.magic_for("XAUUSD", "15m")
         res = mt5_trade.place_pending("XAUUSD", "stop", "buy", 2010.0, 2005.0, 2020.0,

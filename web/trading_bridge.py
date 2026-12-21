@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import threading
 import time
 
@@ -21,6 +22,7 @@ from . import mt5_trade
 log = logging.getLogger(__name__)
 
 RECONCILE_SEC = 2.0      # 与券商对账的最小间隔
+_MODIFY_RETRY_SEC = 10.0  # 挂单改价被 stops_level 挡住后，隔多久再试
 _NOTE_KEEP = 60.0
 _FLUSH_TIMEOUT = 8.0     # 收尾时等待上一次 sync 结束的时间
 _MAX_OPEN_FAIL = 3       # 市价补单连续失败多少次后放弃本局
@@ -67,6 +69,10 @@ class TradingBridge:
         self._missing_pos = 0     # 连续几次"模拟有仓但券商没有"
         self._place_fail = 0      # 同一笔挂单连续被拒次数
         self._place_sig = None
+        self._modify_block_until = 0.0   # 挂单改价被 stops_level 挡住后的退避截止时刻
+        self._modify_block_sig = None    # 退避对应的目标价位（目标变了就立刻重试）
+        self._said_key = ""              # _say_once 判重用的归一化文本（忽略价格数字变化）
+        self._said_at = 0.0
 
     # ---------------- 对外 ----------------
     def enabled(self) -> bool:
@@ -219,20 +225,38 @@ class TradingBridge:
                 if allow_open:
                     self._place(want)
                 return
-            if self._float_diff(cur.get("entry"), want_entry):
+            entry_changed = self._float_diff(cur.get("entry"), want_entry)
+            target = (cur["ticket"], want_entry, want_sl, want_tp)
+            with self._lock:
+                blocked = (time.time() < self._modify_block_until
+                           and self._modify_block_sig == target)
+            if blocked:
+                # 刚因 stops_level 被挡住且目标没变：先等一会儿再改，别每个轮询都去打券商刷错误
+                return
+            if entry_changed:
                 # 改价前先看现价还允不允许挂在这个位置，免得券商每轮都拒、日志刷屏
                 ready, why = mt5_trade.pending_entry_ready(self.engine.symbol, want.kind,
                                                            want.side, want_entry)
                 if not ready:
                     self._say_once(f"挂单暂不能改价（{why}），等价格回到有效区间")
                     return
-            r = mt5_trade.modify_order(cur["ticket"], entry=want_entry, sl=want_sl, tp=want_tp)
+            # 只有入场价真的变了才传 entry：只改止损/止盈时传 None，
+            # 否则现价贴近触发价（不足 stops_level）时纯止损/止盈修改也会被拒。
+            r = mt5_trade.modify_order(cur["ticket"],
+                                       entry=want_entry if entry_changed else None,
+                                       sl=want_sl, tp=want_tp)
             if r.get("ok"):
                 with self._lock:
-                    self._order.update(entry=want_entry, sl=want_sl, tp=want_tp, sig=sig)
+                    self._modify_block_until, self._modify_block_sig = 0.0, None
+                    self._order.update(entry=want_entry if entry_changed else cur.get("entry"),
+                                       sl=want_sl, tp=want_tp, sig=sig)
                 return
             if "stops_level" in str(r.get("error") or ""):
-                # 改价被 stops_level 挡住只是暂时状态，保留券商原有挂单，等价格合适再改
+                # 改价被 stops_level 挡住只是暂时状态，保留券商原有挂单，等价格合适再改；
+                # 记下目标价位做退避，避免价格在触发价附近徘徊时每轮都重试刷日志。
+                with self._lock:
+                    self._modify_block_until = time.time() + _MODIFY_RETRY_SEC
+                    self._modify_block_sig = target
                 self._say_once(f"挂单暂不能改价（{r.get('error')}），等价格回到有效区间")
                 return
             self._say(f"改单失败，撤单重挂：{r.get('error') or r.get('retcode')}")
@@ -809,9 +833,13 @@ class TradingBridge:
         log.info("交易桥接：%s", text)
 
     def _say_once(self, text: str) -> None:
-        """同一句提示在有效期内只记一次日志，避免每轮同步都刷屏。"""
+        """同一类提示在有效期内只记一次日志（价格数字变化不算新提示），避免每轮同步都刷屏。"""
+        key = re.sub(r"\d+(?:\.\d+)?", "#", text)
         with self._lock:
-            same = self._note == text and time.time() - self._note_t <= _NOTE_KEEP
+            now = time.time()
+            same = self._said_key == key and now - self._said_at <= _NOTE_KEEP
+            if not same:
+                self._said_key, self._said_at = key, now
         if not same:
             self._say(text)
 

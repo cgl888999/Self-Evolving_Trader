@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import logging
 import threading
 import types
 
@@ -29,6 +30,7 @@ class FakeTrade:
         self.volume = 0.10
         self.capped = False
         self.fail = set()          # 方法名 -> 让它失败
+        self.modify_error = None   # 非空时 modify_order 返回这个错误（模拟 stops_level 拒单）
         self.entry_wait = None     # 非空时 pending_entry_ready 返回 (False, 该原因)
         self.bid = None            # 有值时 fit_market_stops 按它算最小止损距离
         self.ask = None
@@ -89,6 +91,8 @@ class FakeTrade:
 
     def modify_order(self, ticket, entry=None, sl=None, tp=None):
         self.calls.append(("modify_order", ticket, entry, sl, tp))
+        if self.modify_error:
+            return {"ok": False, "error": self.modify_error, "retcode": None}
         if "modify_order" in self.fail:
             return {"ok": False, "error": "rejected", "retcode": 10013}
         if ticket in self.pending:
@@ -365,6 +369,59 @@ def test_modify_entry_past_market_waits(env):
     env.bridge.sync()
     assert not any(c[0] in ("modify_order", "place_pending", "cancel_order") for c in env.fake.calls)
     assert env.fake.pending, "原有券商挂单不能被撤掉"
+
+
+def test_stops_only_modify_does_not_resend_unchanged_entry(env):
+    """只改止损/止盈时不要把没变的入场价再传给 modify_order。
+
+    否则现价贴近触发价（距入场价不足 stops_level）时，纯止损/止盈修改也会被本地校验拒掉，
+    每轮同步都失败并刷日志。
+    """
+    env.engine.runner.state.pending = _order(kind="stop", side="sell", entry=3560.0,
+                                             sl=3580.0, tp1=3520.0, tp2=3480.0)
+    env.bridge.sync()
+    env.fake.calls.clear()
+    env.engine.runner.state.pending = _order(kind="stop", side="sell", entry=3560.0,
+                                             sl=3580.0, tp1=3520.0, tp2=3470.0)
+    env.bridge.sync()
+    mods = [c for c in env.fake.calls if c[0] == "modify_order"]
+    assert len(mods) == 1
+    assert mods[0][2] is None               # 入场价没变：传 None，只改止损/止盈
+    assert mods[0][4] == 3470.0
+    assert env.bridge.snapshot()["order"]["entry"] == 3560.0
+    assert env.bridge.snapshot()["order"]["tp"] == 3470.0
+
+
+def test_modify_stops_level_failure_backs_off_and_logs_once(env, caplog):
+    """券商以 stops_level 拒改单：保留原挂单、退避期内不重复改单，提示只记一次。"""
+    env.engine.runner.state.pending = _order(kind="stop", side="sell", entry=3560.0,
+                                             sl=3580.0, tp1=3520.0, tp2=3480.0)
+    env.bridge.sync()
+    env.fake.calls.clear()
+    env.fake.modify_error = ("卖出突破单入场价 3560.00 需低于现价买价 3560.15 至少 0.2"
+                             "（stops_level）（retcode=None）")
+    env.engine.runner.state.pending = _order(kind="stop", side="sell", entry=3560.0,
+                                             sl=3580.0, tp1=3520.0, tp2=3470.0)
+    with caplog.at_level(logging.INFO, logger="web.trading_bridge"):
+        env.bridge.sync()
+        # 买价在变（错误文本里的数字不同），但目标没变：退避期内不重复改单
+        env.fake.modify_error = ("卖出突破单入场价 3560.00 需低于现价买价 3560.18 至少 0.2"
+                                 "（stops_level）（retcode=None）")
+        env.bridge.sync()
+        env.bridge.sync()
+    mods = [c for c in env.fake.calls if c[0] == "modify_order"]
+    assert len(mods) == 1
+    assert env.fake.pending[mods[0][1]]["tp"] == 3480.0      # 券商侧原挂单保留
+    notes = [r for r in caplog.records if "暂不能改价" in r.getMessage()]
+    assert len(notes) == 1
+
+
+def test_say_once_ignores_changing_prices(env, caplog):
+    with caplog.at_level(logging.INFO, logger="web.trading_bridge"):
+        env.bridge._say_once("挂单暂不能下（买入突破单入场价 60.42 需高于现价卖价 60.69 至少 0.5（stops_level））")
+        env.bridge._say_once("挂单暂不能下（买入突破单入场价 60.42 需高于现价卖价 60.71 至少 0.5（stops_level））")
+    msgs = [r for r in caplog.records if "暂不能下" in r.getMessage()]
+    assert len(msgs) == 1
 
 
 # ---------------- 持仓 ----------------
