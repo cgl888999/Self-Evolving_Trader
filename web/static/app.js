@@ -14,7 +14,7 @@
   const CYCLE_COLOR = { "极速上涨": "#34f5c8", "极速下跌": "#ff5c7a", "上涨通道": "#4ade80",
                         "下跌通道": "#f87171", "震荡区间": "#a78bfa" };
   const ACT = { hold: "不动", place_stop: "挂突破单", place_limit: "挂限价单", cancel: "撤单",
-                modify: "延伸止盈", close: "平仓", filled: "成交", tp1_partial: "TP1平半仓", auto_exit: "出场" };
+                modify: "改止损/止盈", close: "平仓", filled: "成交", tp1_partial: "TP1平半仓", auto_exit: "出场" };
   const EVT = { init_zone: "给出区间", rezone: "换区间", skip: "跳过" };
 
   const pad = n => String(n).padStart(2, "0");

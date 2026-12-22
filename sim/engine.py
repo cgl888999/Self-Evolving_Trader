@@ -55,7 +55,7 @@ class ZonePlan:
 class BarDecision:
     """逐根决策。action 之一：
     hold（不动）/ place_stop（挂突破单）/ place_limit（挂限价单）/
-    cancel（撤单）/ modify（仅延伸未触发的止盈）。
+    cancel（撤单）/ modify（持仓时把止损向盈利方向移动、延伸未触发的止盈）。
     下单必须给 tp1 和 tp2（tp1 可等于 tp2）；盈亏比由 rules 锁在 [1.0,1.5]。
     """
     action: str
@@ -346,11 +346,15 @@ def _do_half_tp1(pos: Position, *, bar_time: int | None = None,
         pos.tp1_t = int(bar_time)
     if settled_at is not None and pos.tp1_settled_at is None:
         pos.tp1_settled_at = int(settled_at)
-    # 剩半仓止损移到入场价（保本）；原止损留一份给 TP1 当根判定用
+    # 剩半仓止损移到入场价（保本）；如果 AI 之前已经把止损移到更有利的位置
+    # （多单高于入场价 / 空单低于入场价），保留更有利的那个，保本不能倒退回撤。
     if pos.pre_be_sl is None:
         pos.pre_be_sl = pos.sl
         pos.be_armed_t = int(bar_time) if bar_time is not None else None
-    pos.sl = pos.entry
+    if pos.side == "buy":
+        pos.sl = max(pos.sl, pos.entry)
+    else:
+        pos.sl = min(pos.sl, pos.entry)
 
 
 def _which_first(pos: Position, bar_time: int, sl_price: float, tp_price: float) -> str:
@@ -782,7 +786,7 @@ class EpisodeRunner:
             return False                    # 同一根的正常流程只决策一次；手动“立即分析”可以再决策
         st = self.state
         before = deepcopy(st)
-        _apply_decision(dec, st)
+        _apply_decision(dec, st, ref_price=float(bar['close']))
         # 每根用 AI 重判的支撑/阻力更新区间带（只更新显示参考，不动已有挂单/持仓）。
         self._update_zone(dec, bar)
         trace = getattr(self.decider, "last_trace", None)
@@ -897,20 +901,38 @@ def _apply_decision(dec: BarDecision, state: EpisodeState, ref_price: float | No
     elif a == "cancel":
         state.pending = None
     elif a == "modify":
-        # 不再调用开仓的盈亏比修正，否则延伸 TP1 会连带移动止损。
+        # 不再调用开仓的盈亏比修正，否则调整止损/止盈会连带改动风险分母。
         p = state.position
-        requested = {'tp1': dec.tp1, 'tp2': dec.tp2}
+        requested = {'sl': dec.sl, 'tp1': dec.tp1, 'tp2': dec.tp2}
         notes = []
-        if p and dec.sl and dec.sl != p.sl:
-            notes.append('止损已锁定')
         # 快照和经验卡只记录实际变更；模型原始请求另存在 trace 中。
         dec.entry = dec.sl = dec.tp1 = dec.tp2 = 0.0
         if p is None:
-            dec.reason = '未持仓，不能延伸止盈。' + dec.reason
+            dec.reason = '未持仓，不能修改止损止盈。' + dec.reason
             return
         dec.side = p.side
         direction = 1 if p.side == 'buy' else -1
-        # 先处理远端，允许一次将两个目标一起外移，但不自动移动未指定的目标。
+        # 止损：只能向盈利方向移动（收紧风险，多单上移/空单下移），不能放宽、
+        # 不能越过现价（否则下一根必然立刻触发）。ref_price 是当前收盘价。
+        if requested['sl']:
+            try:
+                sl_new = float(requested['sl'])
+            except (TypeError, ValueError):
+                sl_new = float('nan')
+            if not math.isfinite(sl_new) or sl_new <= 0:
+                notes.append('止损价无效')
+            elif abs(sl_new - p.sl) <= 1e-9:
+                pass                                    # 没变化
+            elif direction * (sl_new - p.sl) < 0:
+                notes.append('止损只能向盈利方向移动（不能放宽）')
+            elif ref_price is not None and ref_price > 0 and direction * (float(ref_price) - sl_new) <= 0:
+                notes.append('止损不能越过现价')
+            else:
+                old_sl = p.sl
+                p.sl = sl_new
+                dec.sl = sl_new
+                notes.append(f'止损 {old_sl} → {sl_new}')
+        # 止盈：先处理远端，允许一次将两个目标一起外移，但不自动移动未指定的目标。
         for field in ('tp2', 'tp1'):
             price = requested[field]
             old = getattr(p, field)
@@ -927,7 +949,7 @@ def _apply_decision(dec: BarDecision, state: EpisodeState, ref_price: float | No
                 setattr(p, field, price)
                 setattr(dec, field, price)
                 notes.append(f'{label} {old} → {price}')
-        dec.reason = ('；'.join(notes) or '未提供更远的止盈目标') + '。' + dec.reason
+        dec.reason = ('；'.join(notes) or '未提供有效的止损或止盈调整') + '。' + dec.reason
     # close / hold: close 的即时平仓先不支持（用 auto_exit 出场），hold 不动
 
 

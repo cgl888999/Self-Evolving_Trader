@@ -46,14 +46,15 @@ class ExecutionReviewTests(unittest.TestCase):
         self.assertEqual(step['decision']['market_context'], {'delta': 10})
         self.assertEqual(step['extra']['counterfactual']['delta_R'], ep.net_R)
 
-    def test_stop_only_is_rejected_without_review(self):
+    def test_stop_only_modify_is_applied_and_reviewed(self):
         ep = replay([place(), E.BarDecision('modify', sl=96)],
                     [(99, 101, 98, 100), (100, 102, 99, 101), (101, 102, 95.5, 101)])
-        self.assertEqual(ep.net_R, .2)
+        self.assertEqual(ep.outcome, '止损')
+        self.assertAlmostEqual(ep.net_R, -.8)          # 止损上移到 96，下一根低点 95.5 触发
         step = ep.steps[3]
-        self.assertEqual(step['position']['sl'], 95)
-        self.assertFalse(step['extra']['applied'])
-        self.assertNotIn('counterfactual', step['extra'])
+        self.assertEqual(step['position']['sl'], 96)
+        self.assertTrue(step['extra']['applied'])
+        self.assertEqual(step['extra']['counterfactual']['changes'], {'sl': [95, 96]})
 
     def test_modify_without_future_intervention(self):
         ep = replay([place(), E.BarDecision('modify', tp2=110)],
@@ -65,7 +66,7 @@ class ExecutionReviewTests(unittest.TestCase):
         self.assertAlmostEqual(mod['delta_R'], 0)
 
     def test_modify_preserves_initial_risk_for_tp1(self):
-        ep = replay([place(), E.BarDecision('modify', sl=96, tp1=107)],
+        ep = replay([place(), E.BarDecision('modify', tp1=107)],
                     [(99, 101, 98, 100), (100, 102, 99, 101), (101, 106, 99, 105),
                      (105, 105, 95.5, 99)])
         self.assertAlmostEqual(ep.gross_R, -.2)
@@ -81,7 +82,7 @@ class ExecutionReviewTests(unittest.TestCase):
             p = E.Position(side, 100, sl, 100+sign*5, 100+sign*7)
             st = E.EpisodeState(position=p, risk=5)
             def move(a, b):
-                E._apply_decision(E.BarDecision('modify', sl=100, tp1=a, tp2=b), st)
+                E._apply_decision(E.BarDecision('modify', tp1=a, tp2=b), st)
                 self.assertEqual((p.sl, st.risk), (sl, 5))
             move(100+sign*9, 100+sign*11)
             expected = (100+sign*9, 100+sign*11)
@@ -89,6 +90,29 @@ class ExecutionReviewTests(unittest.TestCase):
                             (float('nan'), float('inf')), (-1, -2)]:
                 move(*targets)
                 self.assertEqual((p.tp1, p.tp2), expected)
+
+    def test_stop_can_only_tighten_and_never_cross_price(self):
+        for side, sign in [('buy', 1), ('sell', -1)]:
+            p = E.Position(side, 100, 100 - sign * 5, 100 + sign * 5, 100 + sign * 7)
+            st = E.EpisodeState(position=p, risk=5)
+            # 放宽（往不利方向）被拒
+            dec = E.BarDecision('modify', sl=100 - sign * 6)
+            E._apply_decision(dec, st, ref_price=100 + sign * 2)
+            self.assertEqual(p.sl, 100 - sign * 5)
+            self.assertEqual(dec.sl, 0)
+            self.assertIn('只能向盈利方向移动', dec.reason)
+            # 越过现价被拒（买入止损放到现价上方 / 卖出止损放到现价下方）
+            dec = E.BarDecision('modify', sl=100 + sign * 2.5)
+            E._apply_decision(dec, st, ref_price=100 + sign * 2)
+            self.assertEqual(p.sl, 100 - sign * 5)
+            self.assertEqual(dec.sl, 0)
+            self.assertIn('不能越过现价', dec.reason)
+            # 向盈利方向收紧成功（买入上移 / 卖出下移）
+            dec = E.BarDecision('modify', sl=100 - sign * 1)
+            E._apply_decision(dec, st, ref_price=100 + sign * 2)
+            self.assertEqual(p.sl, 100 - sign * 1)
+            self.assertEqual(dec.sl, 100 - sign * 1)
+            self.assertEqual(st.risk, 5)             # 初始风险分母不变
 
     def test_only_tp2_can_move_after_half_exit(self):
         ep = replay([place(), E.BarDecision('modify', sl=100, tp1=106, tp2=110)],

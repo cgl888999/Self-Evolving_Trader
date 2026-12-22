@@ -416,6 +416,29 @@ def test_modify_stops_level_failure_backs_off_and_logs_once(env, caplog):
     assert len(notes) == 1
 
 
+def test_position_modify_stops_level_failure_backs_off(env, caplog):
+    """持仓新止损离现价太近被拒：保留券商原止损，退避期内不重复改单、提示只记一次。"""
+    env.fake.bid, env.fake.ask = 3610.0, 3610.2
+    pos = _position(side="buy", entry=3600.0, sl=3580.0, tp2=3680.0)
+    env.engine.runner.state.position = pos
+    env.bridge.sync()
+    env.fake.calls.clear()
+    env.fake.modify_error = ("持仓买入单止损 3609.79 距参考价 3610.00 仅 0.21，"
+                             "小于 stops_level 要求的 0.5")
+    pos.sl = 3609.95                     # 收紧到贴近现价的位置
+    with caplog.at_level(logging.INFO, logger="web.trading_bridge"):
+        env.bridge.sync()
+        env.fake.modify_error = ("持仓买入单止损 3609.79 距参考价 3610.05 仅 0.26，"
+                                 "小于 stops_level 要求的 0.5")
+        env.bridge.sync()
+        env.bridge.sync()
+    mods = [c for c in env.fake.calls if c[0] == "modify_order"]
+    assert len(mods) == 1
+    assert env.bridge.snapshot()["position"]["sl"] == 3580.0
+    notes = [r for r in caplog.records if "持仓改单失败" in r.getMessage()]
+    assert len(notes) == 1
+
+
 def test_say_once_ignores_changing_prices(env, caplog):
     with caplog.at_level(logging.INFO, logger="web.trading_bridge"):
         env.bridge._say_once("挂单暂不能下（买入突破单入场价 60.42 需高于现价卖价 60.69 至少 0.5（stops_level））")

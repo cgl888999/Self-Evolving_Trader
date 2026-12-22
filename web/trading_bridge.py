@@ -71,6 +71,8 @@ class TradingBridge:
         self._place_sig = None
         self._modify_block_until = 0.0   # 挂单改价被 stops_level 挡住后的退避截止时刻
         self._modify_block_sig = None    # 退避对应的目标价位（目标变了就立刻重试）
+        self._pos_block_until = 0.0      # 持仓改止损/止盈被挡住后的退避截止时刻
+        self._pos_block_sig = None
         self._said_key = ""              # _say_once 判重用的归一化文本（忽略价格数字变化）
         self._said_at = 0.0
 
@@ -398,12 +400,24 @@ class TradingBridge:
                 elif want.side == "sell" and fit_sl > float(cur_sl):
                     fit_sl = float(cur_sl)
             if self._float_diff(cur_sl, fit_sl) or self._float_diff(cur_tp, fit_tp):
-                r = mt5_trade.modify_order(cur["ticket"], sl=fit_sl, tp=fit_tp)
-                if r.get("ok"):
-                    with self._lock:
-                        self._pos.update(sl=fit_sl, tp=fit_tp)
-                else:
-                    self._say_once(f"持仓改单失败：{r.get('error') or r.get('retcode')}")
+                target = (cur["ticket"], fit_sl, fit_tp)
+                with self._lock:
+                    blocked = (time.time() < self._pos_block_until
+                               and self._pos_block_sig == target)
+                if not blocked:
+                    r = mt5_trade.modify_order(cur["ticket"], sl=fit_sl, tp=fit_tp)
+                    if r.get("ok"):
+                        with self._lock:
+                            self._pos_block_until, self._pos_block_sig = 0.0, None
+                            self._pos.update(sl=fit_sl, tp=fit_tp)
+                    else:
+                        err = str(r.get("error") or "")
+                        if "stops_level" in err or "参考价" in err:
+                            # 新止损离现价太近/被现价越过（价格刚动过）：退避一会儿再同步，别每轮打券商
+                            with self._lock:
+                                self._pos_block_until = time.time() + _MODIFY_RETRY_SEC
+                                self._pos_block_sig = target
+                        self._say_once(f"持仓改单失败：{r.get('error') or r.get('retcode')}")
         if want.half_closed and not cur["half_done"]:
             self._close_half(cur)
 

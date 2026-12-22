@@ -74,6 +74,44 @@ def test_same_bar_original_stop_still_wins_before_tp1():
     assert not runner.ep.steps[-1]["extra"]["half_closed"]
 
 
+def test_ai_moved_stop_survives_tp1_breakeven():
+    """AI 已把止损移到入场价之上（锁利），TP1 保本不能把它倒退回入场价。"""
+
+    class MovedStop(_Decider):
+        def __init__(self):
+            super().__init__()
+            self.moved = False
+
+        def decide(self, ctx, state):
+            if not self.placed:
+                return super().decide(ctx, state)
+            if not self.moved and state.position is not None and not state.position.half_closed:
+                self.moved = True
+                return E.BarDecision("modify", sl=102, reason="止损上移锁利")
+            return E.BarDecision("hold")
+
+    df = pd.DataFrame([(99, 100, 98, 99)] * 2 + [
+        FILL,                       # 成交 @100
+        (100, 104, 99, 103),        # 收盘 103：AI 把止损移到 102
+        (103, 106, 102.5, 105),     # 冲 TP1=105，低点 102.5 没碰 102
+        (105, 105, 101, 101),       # 回落触发上移后的止损 102
+    ], columns=["open", "high", "low", "close"])
+    df["time"] = df.index * 900
+    df["atr"] = 1.0
+    runner = E.EpisodeRunner(MovedStop(), "move", use_ticks=False)
+    runner.begin(df, 0)
+    for j in range(1, len(df)):
+        if runner.feed(df, j):
+            break
+    mods = [s for s in runner.ep.steps if (s.get("decision") or {}).get("action") == "modify"]
+    assert mods and mods[0]["extra"]["applied"]
+    assert mods[0]["position"]["sl"] == 102
+    assert runner.done and runner.ep.outcome == "止损"
+    assert runner.ep.steps[-1]["extra"]["exit"] == 102
+    assert runner.ep.steps[-1]["extra"]["half_closed"]
+    assert abs(runner.ep.result_R - 0.7) < 1e-9   # 半仓 0.5R + 剩半仓 (102-100)/5*0.5
+
+
 def test_sell_side_breakeven_after_tp1():
     """做空方向同样：TP1 后止损移到入场价（上方），下一根反弹到入场价出场。"""
     class Sell(_Decider):
