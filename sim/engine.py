@@ -964,10 +964,36 @@ def _apply_decision(dec: BarDecision, state: EpisodeState, ref_price: float | No
             elif ref_price is not None and ref_price > 0 and direction * (float(ref_price) - sl_new) <= 0:
                 notes.append('止损不能越过现价')
             else:
-                old_sl = p.sl
-                p.sl = sl_new
-                dec.sl = sl_new
-                notes.append(f'止损 {old_sl} → {sl_new}')
+                # 盈利后慢慢上移止损的节奏校验（只有拿到当前收盘价才算浮盈）：
+                # 1) 浮盈达到门槛才允许移动；2) 新止损至少给现价留缓冲；
+                # 3) 每次至少上移一个最小步长，避免每根 K 线挪一点点被正常回调扫掉。
+                trail_err = None
+                if ref_price is not None and ref_price > 0:
+                    risk = float(getattr(p, 'initial_risk', 0) or state.risk or 0)
+                    if risk > 0:
+                        profit_r = direction * (float(ref_price) - p.entry) / risk
+                        start_r = float(getattr(C, 'TRAIL_START_PROFIT_R', 0.5) or 0)
+                        buffer_r = float(getattr(C, 'TRAIL_BUFFER_R', 0.5) or 0)
+                        step_r = float(getattr(C, 'TRAIL_MIN_STEP_R', 0.25) or 0)
+                        locked_new = direction * (sl_new - p.entry) / risk
+                        locked_old = direction * (p.sl - p.entry) / risk
+                        max_lock = profit_r - buffer_r
+                        if profit_r < start_r - 1e-9:
+                            trail_err = (f'浮盈 {profit_r:.2f}R 不足 {start_r:g}R，'
+                                         f'暂不移动止损')
+                        elif locked_new > max_lock + 1e-9:
+                            trail_err = (f'新止损锁利 {locked_new:.2f}R 超过上限 {max(0.0, max_lock):.2f}R'
+                                         f'（需给现价留 {buffer_r:g}R 回撤缓冲）')
+                        elif locked_new - locked_old < step_r - 1e-9:
+                            trail_err = (f'每次移动至少 {step_r:g}R'
+                                         f'（本次仅 {locked_new - locked_old:.2f}R）')
+                if trail_err:
+                    notes.append(trail_err)
+                else:
+                    old_sl = p.sl
+                    p.sl = sl_new
+                    dec.sl = sl_new
+                    notes.append(f'止损 {old_sl} → {sl_new}')
         # 止盈：先处理远端，允许一次将两个目标一起外移，但不自动移动未指定的目标。
         for field in ('tp2', 'tp1'):
             price = requested[field]

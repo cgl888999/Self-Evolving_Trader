@@ -47,14 +47,15 @@ class ExecutionReviewTests(unittest.TestCase):
         self.assertEqual(step['extra']['counterfactual']['delta_R'], ep.net_R)
 
     def test_stop_only_modify_is_applied_and_reviewed(self):
-        ep = replay([place(), E.BarDecision('modify', sl=96)],
-                    [(99, 101, 98, 100), (100, 102, 99, 101), (101, 102, 95.5, 101)])
+        # 修改发生在收盘 103（浮盈 0.6R），止损 95→97（锁 -0.6R，上移 0.4R，满足移动止损节奏）
+        ep = replay([place(), E.BarDecision('modify', sl=97)],
+                    [(99, 101, 98, 100), (100, 104, 99, 103), (101, 102, 95.5, 101)])
         self.assertEqual(ep.outcome, '止损')
-        self.assertAlmostEqual(ep.net_R, -.8)          # 止损上移到 96，下一根低点 95.5 触发
+        self.assertAlmostEqual(ep.net_R, -.6)          # 止损上移到 97，下一根低点 95.5 触发
         step = ep.steps[3]
-        self.assertEqual(step['position']['sl'], 96)
+        self.assertEqual(step['position']['sl'], 97)
         self.assertTrue(step['extra']['applied'])
-        self.assertEqual(step['extra']['counterfactual']['changes'], {'sl': [95, 96]})
+        self.assertEqual(step['extra']['counterfactual']['changes'], {'sl': [95, 97]})
 
     def test_modify_without_future_intervention(self):
         ep = replay([place(), E.BarDecision('modify', tp2=110)],
@@ -107,12 +108,39 @@ class ExecutionReviewTests(unittest.TestCase):
             self.assertEqual(p.sl, 100 - sign * 5)
             self.assertEqual(dec.sl, 0)
             self.assertIn('不能越过现价', dec.reason)
-            # 向盈利方向收紧成功（买入上移 / 卖出下移）
+            # 向盈利方向收紧成功（买入上移 / 卖出下移）：需要浮盈≥0.5R、留0.5R缓冲、步长≥0.25R
             dec = E.BarDecision('modify', sl=100 - sign * 1)
-            E._apply_decision(dec, st, ref_price=100 + sign * 2)
+            E._apply_decision(dec, st, ref_price=100 + sign * 4)   # 浮盈 0.8R，最多锁 0.3R
             self.assertEqual(p.sl, 100 - sign * 1)
             self.assertEqual(dec.sl, 100 - sign * 1)
             self.assertEqual(st.risk, 5)             # 初始风险分母不变
+
+    def test_trailing_stop_only_moves_slowly_when_in_profit(self):
+        p = E.Position('buy', 100.0, 95.0, 106.0, 110.0, initial_risk=5.0)
+        st = E.EpisodeState(position=p, risk=5.0)
+        # 浮盈 0.3R：允许移动但浮盈不足 0.5R → 拒绝
+        dec = E.BarDecision('modify', sl=99.0)
+        E._apply_decision(dec, st, ref_price=101.5)
+        self.assertEqual(p.sl, 95.0)
+        self.assertIn('浮盈', dec.reason)
+        # 浮盈 1.0R（现价 105）：新止损最多锁 0.5R（102.5），104.5 太贪被拒
+        dec = E.BarDecision('modify', sl=104.5)
+        E._apply_decision(dec, st, ref_price=105.0)
+        self.assertEqual(p.sl, 95.0)
+        self.assertIn('超过上限', dec.reason)
+        # 浮盈 1.0R 时锁 0.5R（102.5）→ 允许
+        dec = E.BarDecision('modify', sl=102.5)
+        E._apply_decision(dec, st, ref_price=105.0)
+        self.assertEqual(p.sl, 102.5)
+        # 浮盈涨到 1.5R（现价 107.5）：每次至少上移 0.25R，103.0（+0.1R）被拒
+        dec = E.BarDecision('modify', sl=103.0)
+        E._apply_decision(dec, st, ref_price=107.5)
+        self.assertEqual(p.sl, 102.5)
+        self.assertIn('每次移动至少', dec.reason)
+        # 上移到 104.0（+0.3R，锁 0.8R ≤ 1.0R 上限）→ 允许
+        dec = E.BarDecision('modify', sl=104.0)
+        E._apply_decision(dec, st, ref_price=107.5)
+        self.assertEqual(p.sl, 104.0)
 
     def test_only_tp2_can_move_after_half_exit(self):
         ep = replay([place(), E.BarDecision('modify', sl=100, tp1=106, tp2=110)],

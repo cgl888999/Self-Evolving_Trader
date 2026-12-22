@@ -149,6 +149,14 @@ ENTRY_TREND_MIN_SCORE = 4          # 趋势六条件里本方至少满足几项
 ENTRY_MIN_EMA_SLOPE_ATR = 0.5      # EMA20 最近 5 根斜率（ATR 倍数）至少这么大
 ENTRY_MIN_EMA_DIST_ATR = 0.5       # 收盘距 EMA20（顺势侧，ATR 倍数）至少这么大
 
+# 移动止损的节奏（盈利后慢慢上移，不要过早/过频把赢单砍成小赚）：
+# - 浮盈不足 TRAIL_START_PROFIT_R 不动止损；
+# - 新止损最多锁住「当前浮盈 - TRAIL_BUFFER_R」，始终给现价留一段回撤缓冲；
+# - 每次至少上移 TRAIL_MIN_STEP_R 才改（程序硬性校验，不满足就拒绝这次 modify）。
+TRAIL_START_PROFIT_R = 0.5
+TRAIL_BUFFER_R = 0.5
+TRAIL_MIN_STEP_R = 0.25
+
 # 每个“品种 + 周期”的交易日从服务器时间几点开始（秒，相对 00:00；不写=0）。
 # 键可以是 "SYMBOL" 或 "SYMBOL:5m"；先查 "SYMBOL:5m"，没有再用 "SYMBOL"。
 # 例：某指数在服务器时间 15:30 开盘 -> "NAS100": 15*3600+30*60。
