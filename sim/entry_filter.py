@@ -11,8 +11,12 @@ from __future__ import annotations
 from . import config as C
 
 
-def check(setup: dict | None, side: str) -> tuple[bool, str]:
-    """返回 (通过, 拒绝原因)。setup 来自 market_setup.evaluate()。"""
+def check(setup: dict | None, side: str, *, action: str = "",
+          entry: float | None = None, close: float | None = None) -> tuple[bool, str]:
+    """返回 (通过, 拒绝原因)。setup 来自 market_setup.evaluate()。
+
+    action/entry/close 用于校验突破单的入场价不要贴着现价（贴脸假突破）。
+    """
     if not getattr(C, "ENTRY_FILTER_ENABLED", True):
         return True, ""
     side = str(side or "").strip().lower()
@@ -35,4 +39,13 @@ def check(setup: dict | None, side: str) -> tuple[bool, str]:
     min_dist = float(getattr(C, "ENTRY_MIN_EMA_DIST_ATR", 0.5) or 0.0)
     if dist is not None and min_dist > 0 and sgn * float(dist) < min_dist - 1e-9:
         return False, f"距 EMA20 {sgn * float(dist):+.2f} ATR < {min_dist:g}（贴着均线/另一侧）"
+
+    if str(action or "").lower() == "place_stop" and entry is not None and close is not None:
+        atr = setup.get("atr")
+        min_entry = float(getattr(C, "ENTRY_STOP_MIN_DIST_ATR", 0.5) or 0.0)
+        if atr and min_entry > 0:
+            gap_atr = sgn * (float(entry) - float(close)) / float(atr)
+            if gap_atr < min_entry - 1e-9:
+                return False, (f"突破单入场价距现价仅 {gap_atr:+.2f} ATR < {min_entry:g}"
+                               f"（贴脸假突破，等突破更远/回踩确认）")
     return True, ""

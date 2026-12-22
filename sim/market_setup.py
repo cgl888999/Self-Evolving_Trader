@@ -159,6 +159,7 @@ def evaluate(df: pd.DataFrame | None) -> dict:
         pos20 = (close_now - lo20) / (hi20 - lo20) if hi20 > lo20 else 0.5
         ret3 = close_now - float(close.iloc[-4]) if len(close) >= 4 else 0.0
         out = {
+            "atr": round(atr, 6),
             "ema_dist_atr": round((close_now - ema_now) / atr, 4),
             "ema_slope_atr": round((ema_now - ema_prev) / atr, 4),
             "pos20": round(max(0.0, min(1.0, pos20)), 4),

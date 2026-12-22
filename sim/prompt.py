@@ -430,6 +430,7 @@ CVD 背离自主判断参考（仅当下方 K 线提供 净量/cvd 时结合价�
 
 注意：持仓时可以用 close 按当前收盘价主动平仓（实盘按市价平掉真实持仓），也可以挂反向平仓触发单、移动止损、止盈/止损或到时间自动出场。
 持仓期间若给出反向挂单（如持多单时下空单 place_stop/place_limit，或持空单时下多单），系统会自动将其转为当前持仓的反向平仓触发单：价格触及该挂单价即直接平仓结束本局，不会反手开新仓；也可以 cancel 撤掉该平仓挂单。
+空仓开仓挂单（place_stop / place_limit）超过 {PENDING_CANCEL_BARS} 根已收盘 K 线仍未触发，程序会自动撤单；信号提前失效时你也可以主动 cancel。
 成交后止损可以按行情通过 modify 向盈利方向移动（多单往上移、空单往下移），用来保本或锁定利润；只能收紧风险，不能放宽，也不能移到现价另一侧。移动止损要跟着浮盈慢慢来（程序会校验：浮盈不足 {TRAIL_START_PROFIT_R}R 不允许移动；新止损至少给现价留 {TRAIL_BUFFER_R}R 回撤缓冲；每次至少上移 {TRAIL_MIN_STEP_R}R），不能满足的 modify 会被程序拒绝。TP1 触发平半仓时，程序会自动把剩余半仓的止损移到入场价（若你已把止损移到更有利的位置则保留更有利的那个）。
 多单新目标必须高于该目标当前价，空单必须低于该目标当前价；TP1 不得比 TP2 更远。
 TP1 平半仓后只能延伸 TP2。没有更远且合理的结构目标就 hold，禁止拉近止盈。
@@ -440,6 +441,7 @@ TP1 平半仓后只能延伸 TP2。没有更远且合理的结构目标就 hold�
 3. 价格位置：收盘必须在 EMA20 顺势一侧、且距离至少 {ENTRY_MIN_EMA_DIST_ATR} 个 ATR（贴着均线或缠绕区不做）。
 4. 不追已经走完的行情：最近 3 根已沿交易方向走超过 1 个 ATR，或价格已在近 20 根区间 85% 以外的极端位置时，不追突破，等回踩/整理后的二次突破再挂。
 5. 限价单 place_limit 只在震荡区间边缘、出现明确拒绝 K 线（长影/吞没）并按结构放止损时才允许；趋势周期优先突破确认 place_stop；没有清晰信号就 hold。
+6. 突破单不要贴脸假突破：place_stop 入场价必须比当前收盘价顺势再远至少 {ENTRY_STOP_MIN_DIST_ATR} 个 ATR（做多 entry ≥ 收盘+{ENTRY_STOP_MIN_DIST_ATR}ATR，做空 entry ≤ 收盘−{ENTRY_STOP_MIN_DIST_ATR}ATR），否则程序会拒绝；等价格真突破这个距离，或突破后回踩确认再挂。
 
 持仓管理（按市场环境动态处理：符合就扩大止盈，不符合就离场/收紧止损）：
 - 止盈越高越好：TP1/TP2 尽量放在更远的真实结构位（尤其趋势周期），不要为了容易触发而收近。TP1 平半仓后，只要趋势结构完好、动能强、价格顺势推进且接近或越过原 TP2，就继续用 modify 把 TP2 往下一个更远的结构目标延伸；回调或跌破 EMA20 期间不要乱拉远。
@@ -498,9 +500,11 @@ def decide_system() -> str:
             .replace("{ENTRY_TREND_MIN_SCORE}", f"{C.ENTRY_TREND_MIN_SCORE:g}")
             .replace("{ENTRY_MIN_EMA_SLOPE_ATR}", f"{C.ENTRY_MIN_EMA_SLOPE_ATR:g}")
             .replace("{ENTRY_MIN_EMA_DIST_ATR}", f"{C.ENTRY_MIN_EMA_DIST_ATR:g}")
+            .replace("{ENTRY_STOP_MIN_DIST_ATR}", f"{C.ENTRY_STOP_MIN_DIST_ATR:g}")
             .replace("{TRAIL_START_PROFIT_R}", f"{C.TRAIL_START_PROFIT_R:g}")
             .replace("{TRAIL_BUFFER_R}", f"{C.TRAIL_BUFFER_R:g}")
-            .replace("{TRAIL_MIN_STEP_R}", f"{C.TRAIL_MIN_STEP_R:g}"))
+            .replace("{TRAIL_MIN_STEP_R}", f"{C.TRAIL_MIN_STEP_R:g}")
+            .replace("{PENDING_CANCEL_BARS}", f"{C.PENDING_CANCEL_BARS:g}"))
     return _system_with_seed(text)
 
 

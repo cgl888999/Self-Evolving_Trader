@@ -15,7 +15,7 @@
                         "下跌通道": "#f87171", "震荡区间": "#a78bfa" };
   const ACT = { hold: "不动", place_stop: "挂突破单", place_limit: "挂限价单", cancel: "撤单",
                 modify: "改止损/止盈", close: "平仓", filled: "成交", tp1_partial: "TP1平半仓", auto_exit: "出场" };
-  const EVT = { init_zone: "给出区间", rezone: "换区间", skip: "跳过" };
+  const EVT = { init_zone: "给出区间", rezone: "换区间", skip: "跳过", expire: "挂单超时撤单" };
 
   const pad = n => String(n).padStart(2, "0");
   // MT5 的 K 线时间戳是券商服务器时间（当 UTC 编码），按 UTC 渲染才和 MT5 终端一致；
@@ -1338,8 +1338,12 @@
     let time = st.settled_at ? hm(st.settled_at) : (st.t ? hm(st.kind === "decision" ? st.t + S.tf_sec : st.t) : "--:--");
     let line, detail = "";
     if (st.kind === "event") {
-      line = `<span class="badge b-ev">${EVT[st.event] || st.event}</span>` +
-        (st.event === "skip" ? `跳过 ${st.n} 根` : `${cycleChip(st.cycle)} 阻力 ${fx(st.upper)} · 支撑 ${fx(st.lower)}`);
+      if (st.event === "expire") {
+        line = `<span class="badge b-cancel">${EVT.expire}</span><span class="muted small">超过 ${st.n ?? 8} 根未触发</span>`;
+      } else {
+        line = `<span class="badge b-ev">${EVT[st.event] || st.event}</span>` +
+          (st.event === "skip" ? `跳过 ${st.n} 根` : `${cycleChip(st.cycle)} 阻力 ${fx(st.upper)} · 支撑 ${fx(st.lower)}`);
+      }
       detail = st.reason ? `<div class="reason">${esc(st.reason)}</div>` : "";
     } else {
       line = actBadge(st);

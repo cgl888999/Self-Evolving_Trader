@@ -148,6 +148,9 @@ ENTRY_FILTER_ENABLED = True
 ENTRY_TREND_MIN_SCORE = 4          # 趋势六条件里本方至少满足几项
 ENTRY_MIN_EMA_SLOPE_ATR = 0.5      # EMA20 最近 5 根斜率（ATR 倍数）至少这么大
 ENTRY_MIN_EMA_DIST_ATR = 0.5       # 收盘距 EMA20（顺势侧，ATR 倍数）至少这么大
+# 突破单入场价必须比当前收盘顺势再远至少这么多 ATR：贴着脸的“微突破”假突破概率高
+# （实盘 80 笔统计：入场距收盘 >=0.7ATR 命中率 41%，<0.3ATR 只有 14~18%）。
+ENTRY_STOP_MIN_DIST_ATR = 0.5
 
 # 移动止损的节奏（盈利后慢慢上移，不要过早/过频把赢单砍成小赚）：
 # - 浮盈不足 TRAIL_START_PROFIT_R 不动止损；
@@ -156,6 +159,10 @@ ENTRY_MIN_EMA_DIST_ATR = 0.5       # 收盘距 EMA20（顺势侧，ATR 倍数）
 TRAIL_START_PROFIT_R = 0.5
 TRAIL_BUFFER_R = 0.5
 TRAIL_MIN_STEP_R = 0.25
+
+# 空仓开仓挂单超过这么多根已收盘 K 线还没触发 → 程序自动撤单（0 = 不自动撤）。
+# 只清理空仓的开仓挂单；持仓期间的反向平仓触发单不按这条撤。
+PENDING_CANCEL_BARS = 8
 
 # 每个“品种 + 周期”的交易日从服务器时间几点开始（秒，相对 00:00；不写=0）。
 # 键可以是 "SYMBOL" 或 "SYMBOL:5m"；先查 "SYMBOL:5m"，没有再用 "SYMBOL"。

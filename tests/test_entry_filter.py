@@ -39,8 +39,9 @@ def _runner(df, j):
 
 
 def _buy_decision(close):
-    return E.BarDecision("place_stop", "buy", close + 0.2, close - 2.0,
-                         close + 3.0, close + 5.0, reason="突破")
+    # 入场价比收盘高 0.8 ATR（>0.5 ATR 的突破确认距离），满足入场过滤
+    return E.BarDecision("place_stop", "buy", close + 0.8, close - 2.0,
+                         close + 3.8, close + 5.8, reason="突破")
 
 
 def test_market_setup_trend_six_conditions():
@@ -66,6 +67,17 @@ def test_entry_filter_requires_trend_slope_and_distance():
     assert not entry_filter.check({"bull_count": 5, "ema_slope_atr": 1.0, "ema_dist_atr": 0.2}, "buy")[0]
     # 空头镜像
     assert entry_filter.check({"bear_count": 5, "ema_slope_atr": -1.0, "ema_dist_atr": -1.0}, "sell") == (True, "")
+
+    # 突破单贴脸假突破：入场价距现价不足 0.5 ATR 被拒，够远才通过
+    close, atr = 3300.0, good["atr"]
+    ok, why = entry_filter.check(good, "buy", action="place_stop",
+                                 entry=close + 0.2 * atr, close=close)
+    assert not ok and "距现价" in why
+    assert entry_filter.check(good, "buy", action="place_stop",
+                              entry=close + 0.8 * atr, close=close) == (True, "")
+    # 限价单不走这条突破距离过滤
+    assert entry_filter.check(good, "buy", action="place_limit",
+                              entry=close - 0.2 * atr, close=close) == (True, "")
 
 
 def test_engine_blocks_entry_failing_filter():

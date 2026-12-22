@@ -766,6 +766,12 @@ class EpisodeRunner:
                 fill["position"] = asdict(st.position)
             return
 
+        # 空仓开仓挂单超过 PENDING_CANCEL_BARS 根已收盘 K 线还没触发 -> 自动撤单。
+        # 本根的成交判定已在上方做完：挂单已有完整的 N 根机会，第 N 根仍未触发才撤。
+        if st.position is None and st.pending is not None:
+            limit_bars = int(getattr(C, "PENDING_CANCEL_BARS", 8) or 0)
+            if limit_bars > 0 and self._pending_age_bars(j) >= limit_bars:
+                self._expire_pending(j, bar_time, limit_bars)
         if passive:
             # 停机时只执行已有指令，不用事后行情伪造当时的 AI 决策。
             self.ep.steps.append(_snap(j, bar, st, BarDecision('hold', reason='离线补算，仅执行原订单'),
@@ -828,6 +834,34 @@ class EpisodeRunner:
             self._reviews.append((len(self._bars), self.ep.steps[-1], before, deepcopy(st)))
         return True
 
+    def _pending_age_bars(self, j) -> int:
+        """当前挂单从最近一次下/改单的 K 线算起，已经过了多少根已收盘 K 线。"""
+        if self.ep is None:
+            return 0
+        for s in reversed(self.ep.steps):
+            if "event" in s:
+                continue
+            dec = s.get("decision") or {}
+            if dec.get("action") in ("place_stop", "place_limit") and s.get("pending"):
+                try:
+                    return max(0, int(j) - int(s.get("bar_index", j)))
+                except (TypeError, ValueError):
+                    return 0
+        return 0
+
+    def _expire_pending(self, j, bar_time, limit_bars: int) -> bool:
+        """挂单超时未触发：清掉挂单并记一条 expire 事件（桥接下一轮同步会撤销券商挂单）。"""
+        st = self.state
+        if st.pending is None:
+            return False
+        st.pending = None
+        if self.ep is not None:
+            self.ep.steps.append({
+                "event": "expire", "bar_index": int(j), "t": int(bar_time), "n": int(limit_bars),
+                "reason": f"挂单超过 {int(limit_bars)} 根 K 线未触发，已自动撤单",
+            })
+        return True
+
     def _entry_blocked(self, dec, state, df, j) -> str:
         """空仓开新单前的硬性入场过滤；返回拒绝原因（空串=通过）。"""
         if dec.action not in ("place_stop", "place_limit") or state.position is not None:
@@ -839,9 +873,11 @@ class EpisodeRunner:
             return ""                       # 方向非法交给 _apply_decision 按原规则拒绝
         try:
             setup = market_setup.evaluate(df.iloc[max(0, j - C.CONTEXT_BARS + 1):j + 1])
+            close = float(df["close"].iloc[j])
         except Exception:
-            setup = {}
-        ok, why = entry_filter.check(setup, side)
+            setup, close = {}, None
+        ok, why = entry_filter.check(setup, side, action=dec.action,
+                                     entry=float(dec.entry or 0) or None, close=close)
         return "" if ok else why
 
     def _update_zone(self, dec: "BarDecision", bar):
