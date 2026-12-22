@@ -12,6 +12,7 @@ import threading
 import time
 import pandas as pd
 from . import llm, prompt as P, config as C
+from . import market_setup
 from .engine import ZonePlan, BarDecision, EpisodeState
 
 
@@ -180,6 +181,7 @@ class AIDecider:
         self._last_extra = None
         self._last_pivots = None
         self._last_state = None
+        self._setup_snapshot = {}       # 程序算的客观行情快照（趋势六条件+EMA/区间指标）
         self.extra_context = None       # 兼容原有文字回调
         self.market_provider = None
         self.market_context = {}
@@ -257,6 +259,10 @@ class AIDecider:
                 self.market_context = at_close(*market, C.BASE_TF_LABEL, cutoff, C.BASE_TF_SEC)
         except Exception:
             _LOG.exception('市场快照不可用，本次仅使用价格行为')
+        try:
+            self._setup_snapshot = market_setup.evaluate(frame) or {}
+        except Exception:
+            self._setup_snapshot = {}
 
     def _extra(self, phase: str) -> str:
         if self.market_context:
@@ -334,8 +340,12 @@ class AIDecider:
             self._cards_age += 1
             return self._cards_text
         kwargs = {}
-        if self.market_context and 'market_context' in inspect.signature(self.card_provider).parameters:
-            kwargs['market_context'] = self.market_context
+        if 'market_context' in inspect.signature(self.card_provider).parameters:
+            ctx = dict(self.market_context or {})
+            if self._setup_snapshot:
+                ctx['setup'] = self._setup_snapshot
+            if ctx:
+                kwargs['market_context'] = ctx
         text = self.card_provider(cycle, self.around_time, **kwargs) or ""
         self._cards_text, self._cards_cycle, self._cards_age = text, cycle, 0
         return text
@@ -452,6 +462,15 @@ class AIDecider:
         inc_flow = self._include_flow()
         extra_text = self._extra(mode)
         pivots_text = P.cvd_pivots_text(ctx, C.CONTEXT_BARS) if inc_flow else ""
+        # 客观行情快照（趋势六条件 + EMA 斜率/距离/区间位置），趋势与入场过滤都按它来判断。
+        h1_setup = None
+        try:
+            h1_df = P.h1_frame(int(ctx["time"].iloc[-1]) + C.BASE_TF_SEC)
+            if h1_df is not None and len(h1_df):
+                h1_setup = market_setup.evaluate(h1_df)
+        except Exception:
+            h1_setup = None
+        snapshot_text = market_setup.describe(self._setup_snapshot, h1_setup)
         dec_kw = {"min_tp1_pts": min_tp1_pts, "atr": atr, "extra": extra_text}
         if "include_flow" in inspect.signature(P.build_decide_prompt).parameters:
             dec_kw["include_flow"] = inc_flow
@@ -484,7 +503,8 @@ class AIDecider:
                      or gap_reset
                      or (self._last_bar_time is not None and self._last_bar_time < window_start))
             if reset:
-                _, user = P.build_decide_prompt(ctx, state_text, cycle, "", **dec_kw)
+                _, user = P.build_decide_prompt(ctx, state_text, cycle, "",
+                                                snapshot_text=snapshot_text, **dec_kw)
                 self._convo = []
                 cards_block = P.cards_text_block(cards_text)
                 if cards_block:
@@ -511,7 +531,7 @@ class AIDecider:
                     state_repeat=state_text == self._last_state,
                     extra_cleared=bool(self._last_extra) and not extra_text,
                     pivots_cleared=bool(self._last_pivots) and not pivots_text,
-                    include_flow=inc_flow)
+                    include_flow=inc_flow, snapshot_text=snapshot_text)
                 self._last_extra = extra_text
                 self._last_pivots = pivots_text
                 self._last_state = state_text
@@ -525,7 +545,8 @@ class AIDecider:
             self._convo = []
             self._convo_ready = False
             self._session_key = session_now
-            system, user = P.build_decide_prompt(ctx, state_text, cycle, "", **dec_kw)
+            system, user = P.build_decide_prompt(ctx, state_text, cycle, "",
+                                                 snapshot_text=snapshot_text, **dec_kw)
             if flow_prefix:
                 user = flow_prefix + user
             stable = P.cards_text_block(cards_text)
@@ -587,7 +608,7 @@ class AIDecider:
         if self._session_seq == seq:
             self._session_rounds += 1
         action = d.get("action", "hold")
-        if action not in ("hold", "place_stop", "place_limit", "cancel", "modify"):
+        if action not in ("hold", "place_stop", "place_limit", "cancel", "modify", "close"):
             action = "hold"      # close(主动平仓)已禁用：AI 不能主动平，只靠止盈/止损/超时出场
         rep_cycle = d.get("cycle", "") or ""
         if rep_cycle in C.CYCLES:

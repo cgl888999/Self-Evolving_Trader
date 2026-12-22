@@ -141,6 +141,14 @@ PROMPT_DELTA_MAX_CHARS = 300000  # 增量历史硬上限（字符）；超过就
 PROMPT_DELTA_MAX_GAP_BARS = 10   # 断档超过这么多根：下一次全量分析、不带旧对话；不超过则增量补齐
 PROMPT_SESSION_RESET = True      # 每个交易日开盘后第一次决策：新会话、全量发送、不带旧对话
 
+# 入场过滤（程序硬性拦截：不满足就不让挂新单；只拦空仓开新单，不拦持仓后的反向平仓单）。
+# 依据实盘 80 笔带标签交易：顺势方向上 EMA20 斜率>=0.5ATR 的 TP1 命中率 38%、
+# 斜率<=0 只有 16%；距 EMA20 <0.5ATR 只有 8%；趋势六条件本方>=4/6 比不足时更高。
+ENTRY_FILTER_ENABLED = True
+ENTRY_TREND_MIN_SCORE = 4          # 趋势六条件里本方至少满足几项
+ENTRY_MIN_EMA_SLOPE_ATR = 0.5      # EMA20 最近 5 根斜率（ATR 倍数）至少这么大
+ENTRY_MIN_EMA_DIST_ATR = 0.5       # 收盘距 EMA20（顺势侧，ATR 倍数）至少这么大
+
 # 每个“品种 + 周期”的交易日从服务器时间几点开始（秒，相对 00:00；不写=0）。
 # 键可以是 "SYMBOL" 或 "SYMBOL:5m"；先查 "SYMBOL:5m"，没有再用 "SYMBOL"。
 # 例：某指数在服务器时间 15:30 开盘 -> "NAS100": 15*3600+30*60。

@@ -416,6 +416,7 @@ ema20 是20根指数均线（只用该根及之前的收盘价算，无未来信
 - place_limit：挂限价单（价格回到某价才成交）。
 - cancel：撤掉当前挂单。
 - modify：仅持仓时可用：可以把止损向盈利方向移动（保本或追踪止损，只能收紧不能放宽、不能越过现价），也可以把尚未触发的止盈目标向盈利方向延伸。
+- close：仅持仓时可用：按当前 K 线收盘价主动平仓（实盘按市价平掉真实持仓），用于市场环境/结构已经不符合持仓依据时立即离场；平仓后本局结束，不反手开新仓。
 
 新开仓订单类型偏好（仅针对空仓开新单；持仓期间的反向平仓触发单不受此限）：
 - 趋势周期（极速上涨、极速下跌、上涨通道、下跌通道）：尽量多用突破单（place_stop），等价格顺势突破信号棒高/低点或关键结构确认再成交；尽量少用限价单（place_limit），不要为了拿更好价格或照搬参考资料里的“回调/均线挂限价”而逆势接单，没有清晰突破信号宁可 hold。
@@ -427,23 +428,24 @@ CVD 背离自主判断参考（仅当下方 K 线提供 净量/cvd 时结合价�
 - 看跌顶背离：价格创阶段新高（含上影线）但对应 cvd 未同步创新高、反而回落或净量明显转负，往往说明上方买盘乏力、存在被动抛压吸收。此环境下慎追多或挂多；若当前已有未成交多单且动能转弱，应优先评估 cancel 撤单。
 - 极速单边强趋势中的短暂背离也可能继续被趋势碾压，请结合 20EMA、大周期方向与信号棒形态综合判断，并在 reason 里写清 CVD 是否有背离以及是否影响你的决策。
 
-注意：你不能主动市价平仓。有持仓时，出场靠止盈(tp1/tp2)、止损、反向平仓触发单、或到时间自动平仓。
+注意：持仓时可以用 close 按当前收盘价主动平仓（实盘按市价平掉真实持仓），也可以挂反向平仓触发单、移动止损、止盈/止损或到时间自动出场。
 持仓期间若给出反向挂单（如持多单时下空单 place_stop/place_limit，或持空单时下多单），系统会自动将其转为当前持仓的反向平仓触发单：价格触及该挂单价即直接平仓结束本局，不会反手开新仓；也可以 cancel 撤掉该平仓挂单。
 成交后止损可以按行情通过 modify 向盈利方向移动（多单往上移、空单往下移），用来保本或锁定利润；只能收紧风险，不能放宽，也不能移到现价另一侧。程序不会自动追踪，需要移动时用 modify 给出新的 sl。TP1 触发平半仓时，程序会自动把剩余半仓的止损移到入场价（若你已把止损移到更有利的位置则保留更有利的那个）。
 多单新目标必须高于该目标当前价，空单必须低于该目标当前价；TP1 不得比 TP2 更远。
 TP1 平半仓后只能延伸 TP2。没有更远且合理的结构目标就 hold，禁止拉近止盈。
 
-持仓管理纪律（严控反向平仓、延伸止盈与反复挂撤）：
-- 严控持仓反向平仓单（特别是反向限价单）：
-  1. 明确禁止用反向平仓单变相“拉近止盈”或“微利保本”。
-  2. 已平半仓（TP1 已落袋）且大周期趋势结构未反转时，默认 hold 扛保本止损（已移到入场价）去博 TP2，容忍当前周期的正常两腿回调以及短时跌破/站上当前周期 EMA20。
-  3. 禁止在反弹/回踩的第一道均线或小阻力/小支撑位（如当前周期 EMA20）挂微利反向限价平仓单（价格重回均线顺势一侧往往是趋势恢复的起点，不是离场点）；真需要防守离场，必须等大周期结构真正破坏或关键波段高低点失守，并优先使用跌破/突破关键结构的反向突破单（place_stop），而非贴着现价的限价单。
-- 收紧 modify 延伸 TP2 的时机：
-  只有在价格顺势推进、接近原 TP2 且动能强劲时，才允许向下一个真实可达的结构位延伸 TP2；价格处于回调阶段或跌破/失守当前周期 EMA20 期间，禁止盲目把 TP2 拉远（避免目标脱离结构而诱发后续恐慌提前平仓）。
-- 移动止损的时机：
-  只有价格明显顺势推进、出现新的更高低点（多单）/更低高点（空单）时，才顺着结构把止损上移/下移保护利润（例如移到新摆动低点之外或入场价保本）；不要在正常波动范围内贴着现价频繁挪止损，否则容易被一根正常回调扫掉。止损永远不能向不利方向放宽。
-- 减少反复挂撤：
-  持仓时不要因为单根 K 线的小背离、小十字星或轻微停顿就匆忙挂平仓单，下一两根又推翻撤单；没有明确的趋势结构破坏信号时优先 hold。
+【开仓前必须通过的入场过滤（程序硬性拦截：不满足时挂单会被直接拒绝，不要硬挂）】
+1. 趋势条件：按【客观指标】里的六项趋势条件（三均线依次排列、布林中轨斜率、价格在中轨同侧、近5根方向一致、布林带宽扩张、高低结构）判断，做多/做空必须本方满足至少 {ENTRY_TREND_MIN_SCORE}/6；大周期趋势相反时不做逆势单。
+2. EMA20 斜率：交易方向上 EMA20 最近5根斜率至少 {ENTRY_MIN_EMA_SLOPE_ATR} 个 ATR（均线走平或反向不做）。
+3. 价格位置：收盘必须在 EMA20 顺势一侧、且距离至少 {ENTRY_MIN_EMA_DIST_ATR} 个 ATR（贴着均线或缠绕区不做）。
+4. 不追已经走完的行情：最近 3 根已沿交易方向走超过 1 个 ATR，或价格已在近 20 根区间 85% 以外的极端位置时，不追突破，等回踩/整理后的二次突破再挂。
+5. 限价单 place_limit 只在震荡区间边缘、出现明确拒绝 K 线（长影/吞没）并按结构放止损时才允许；趋势周期优先突破确认 place_stop；没有清晰信号就 hold。
+
+持仓管理（按市场环境动态处理：符合就扩大止盈，不符合就离场/收紧止损）：
+- 止盈越高越好：TP1/TP2 尽量放在更远的真实结构位（尤其趋势周期），不要为了容易触发而收近。TP1 平半仓后，只要趋势结构完好、动能强、价格顺势推进且接近或越过原 TP2，就继续用 modify 把 TP2 往下一个更远的结构目标延伸；回调或跌破 EMA20 期间不要乱拉远。
+- 不符合市场环境时主动离场：出现趋势结构破坏/大周期方向反转（关键高低点失守、通道或均线结构反转、连续反向趋势棒、跌破关键支撑/突破关键阻力）且持仓依据不再成立时，用 close 按当前收盘价主动平仓；也可以用 modify 把止损上移/下移保护到更有利的位置，或用反向平仓触发单防守离场。
+- 移动止损：价格顺势推进、出现新的更高低点（多单）/更低高点（空单）时，顺着结构把止损上移/下移保护利润（例如移到新摆动低点之外、入场价保本或锁利）；只能收紧不能放宽、不能越过现价。不要在正常波动范围内贴着现价频繁挪止损，否则容易被正常回调扫掉。
+- 减少无依据的频繁操作：不要因为单根 K 线的小背离、小十字星或轻微停顿就匆忙挂反向平仓单又撤单；没有明确的趋势破坏信号时优先 hold，也禁止用贴着现价的限价平仓单变相“微利保本”。
 
 开仓规则（仅 place_stop / place_limit，持仓后延伸止盈不重新调整盈亏比）：
 1. 必须给 entry、sl、tp1、tp2 四个价。tp1 可以等于 tp2。
@@ -477,8 +479,8 @@ upper 与 lower 的距离至少要 {MIN_TP1_ATR} 个 ATR（太窄的区间不会
 在 reason 里写清楚：你参考了什么，或者为什么没参考。
 
 只输出一个 JSON，不要任何别的文字：
-{"action":"上面五选一","side":"buy或sell(下单才填)","entry":数字,"sl":数字,"tp1":数字,"tp2":数字,"upper":当前阻力价,"lower":当前支撑价,"cycle":"当前你判断的周期","reason":"理由"}
-不下单的动作(hold/cancel)把 entry/sl/tp1/tp2 填 0，但 upper/lower 每根都要给真实价位。
+{"action":"上面六选一","side":"buy或sell(下单才填)","entry":数字,"sl":数字,"tp1":数字,"tp2":数字,"upper":当前阻力价,"lower":当前支撑价,"cycle":"当前你判断的周期","reason":"理由"}
+不下单的动作(hold/cancel/close)把 entry/sl/tp1/tp2 填 0，但 upper/lower 每根都要给真实价位。
 modify 时 entry 必须填 0；要移动止损就填新的 sl，要延伸止盈就填新的 tp1 / tp2，未改动的字段填 0。
 """
 
@@ -486,12 +488,18 @@ modify 时 entry 必须填 0；要移动止损就填新的 sl，要延伸止盈�
 def decide_system() -> str:
     """逐根决策的 system（seed + 规则），周期/参数替换后逐字稳定，可作缓存前缀。"""
     base, high = C.BASE_TF_LABEL, C.HIGH_TF_LABEL
-    return _system_with_seed(
-        DECIDE_SYSTEM.replace("{MIN_TP1_ATR}", f"{C.MIN_TP1_ATR:g}"))
+    text = (DECIDE_SYSTEM
+            .replace("{MIN_TP1_ATR}", f"{C.MIN_TP1_ATR:g}")
+            .replace("{ENTRY_TREND_MIN_SCORE}", f"{C.ENTRY_TREND_MIN_SCORE:g}")
+            .replace("{ENTRY_MIN_EMA_SLOPE_ATR}", f"{C.ENTRY_MIN_EMA_SLOPE_ATR:g}")
+            .replace("{ENTRY_MIN_EMA_DIST_ATR}", f"{C.ENTRY_MIN_EMA_DIST_ATR:g}"))
+    return _system_with_seed(text)
 
 
-CARDS_BLOCK_HEADER = ("【历史案例：按动作相对不动的模拟净差评估，不把整局盈亏归给单步。"
-                      "旧例贡献未知；各步净差不可相加，也不保证重现。】\n")
+CARDS_BLOCK_HEADER = ("【历史案例：按当前行情特征（趋势条件/EMA斜率/距均线/区间位置）挑选的相似结构；"
+                      "按动作相对不动的模拟净差评估，不把整局盈亏归给单步。"
+                      "旧例贡献未知；各步净差不可相加，也不保证重现。"
+                      "重点参考案例的结构、入场时机与止损保护；不要照搬案例价位，也不要因为卡里做多就机械做多，先按当前客观指标过滤。】\n")
 
 
 def cards_text_block(cards_text: str) -> str:
@@ -549,7 +557,8 @@ def build_decide_delta(ctx: pd.DataFrame, state_text: str, min_tp1_pts: float = 
                        extra_repeat: bool = False, pivots_repeat: bool = False,
                        state_repeat: bool = False,
                        extra_cleared: bool = False, pivots_cleared: bool = False,
-                       include_flow: bool = True) -> tuple[str, int | None, int | None]:
+                       include_flow: bool = True,
+                       snapshot_text: str = "") -> tuple[str, int | None, int | None]:
     """增量决策消息：只发新 K 线/新 H1/状态变化，经验卡和较早走势靠上文。
 
     辅助数据、CVD 波段、持仓状态和上一根完全相同的时候只写“同前”，不再重复发，
@@ -567,7 +576,6 @@ def build_decide_delta(ctx: pd.DataFrame, state_text: str, min_tp1_pts: float = 
                      f"（当前 ATR≈{fmt_price(atr)}，={C.MIN_TP1_ATR:g} 个 ATR）。不够会被打回重挑。")
     if h1_txt:
         parts.append(f"【新收盘的大周期 {high}】\n{h1_txt}")
-    parts.append(f"【{base} 新增 K 线（最后一条为最新）】\n{bar_txt}")
     if state_repeat:
         parts.append("【当前持仓/挂单状态】同前（没有变化）")
     else:
@@ -590,13 +598,17 @@ def build_decide_delta(ctx: pd.DataFrame, state_text: str, min_tp1_pts: float = 
                 parts.append(f"【当前周期 {base} 近期波段与 CVD 对照（序号与上文 K 线一致，参考，不是规则）】\n" + pv_txt)
             elif pivots_cleared:
                 parts.append("【当前周期近期波段与 CVD 对照】本根没有提供（上一根那份已不适用，不要沿用）")
+    if snapshot_text:
+        parts.append(snapshot_text)
+    parts.append(f"【{base} 新增 K 线（最后一条为最新）】\n{bar_txt}")
     parts.append("只输出一个 JSON，不要任何别的文字。")
     return "\n\n".join(parts), new_t, new_h1
 
 
 def build_decide_prompt(ctx: pd.DataFrame, state_text: str, cycle: str,
                         cards_text: str, min_tp1_pts: float = 0.0,
-                        atr: float = 0.0, extra: str = "", *, include_flow: bool = True) -> tuple[str, str]:
+                        atr: float = 0.0, extra: str = "", *, include_flow: bool = True,
+                        snapshot_text: str = "") -> tuple[str, str]:
     """每次把全部 seed 资料放进 system，让模型自己判周期。
     cycle 只用于选经验卡（卡仍按模型上一根报告的周期发）。"""
     base, high = C.BASE_TF_LABEL, C.HIGH_TF_LABEL
@@ -619,6 +631,8 @@ def build_decide_prompt(ctx: pd.DataFrame, state_text: str, cycle: str,
         pv_txt = cvd_pivots_text(ctx, C.CONTEXT_BARS)
         if pv_txt:
             parts.append(f"【当前周期 {base} 近期波段与 CVD 对照（序号与下方 K 线一致，参考，不是规则）】\n" + pv_txt)
+    if snapshot_text:
+        parts.append(snapshot_text)
     parts.append(f"【当前周期 {base}（0=最新）】\n" + bars_to_text(ctx, C.CONTEXT_BARS, include_flow=include_flow))
     user = "\n\n".join(parts)
     return system, user
@@ -629,7 +643,7 @@ def state_to_text(state) -> str:
         p = state.position
         text = (f"持仓: {p.side} 入场{fmt_price(p.entry)} 止损{fmt_price(p.sl)} "
                 f"tp1={fmt_price(p.tp1)} tp2={fmt_price(p.tp2)} "
-                f"{'(TP1已平半仓，剩半仓止损可向盈利方向移动，可延伸TP2)' if p.half_closed else '(止损可向盈利方向移动、不能放宽；TP1 平半仓后会自动移到入场价；可延伸TP1或TP2)'}")
+                f"{'(TP1已平半仓，剩半仓止损可向盈利方向移动，可延伸TP2；结构破坏可 close 平仓)' if p.half_closed else '(止损可向盈利方向移动、不能放宽；TP1 平半仓后会自动移到入场价；可延伸TP1或TP2；结构破坏可 close 平仓)'}")
         if state.pending is not None and state.pending.side != p.side:
             o = state.pending
             text += (f"\n已挂反向平仓单: {o.kind} {o.side} 触发价{fmt_price(o.entry)}"

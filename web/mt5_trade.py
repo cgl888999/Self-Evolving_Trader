@@ -949,7 +949,7 @@ def fit_pending_stops(symbol, side, entry, sl, tp):
 
 
 def fit_market_stops(symbol, side, sl, tp):
-    """市价单/持仓：按 stops_level 把止损/止盈推到相对当前价的合法距离。"""
+    """市价单开仓：开买单参考卖价(ask)、开卖单参考买价(bid)，按 stops_level 推出合法距离。"""
     try:
         with _lock:
             mt5 = terminal()
@@ -958,6 +958,65 @@ def fit_market_stops(symbol, side, sl, tp):
             ref = ask if str(side or "").strip().lower() == "buy" else bid
             return fit_stops(side, ref, sl, tp, _min_stop_distance(info),
                              _int_field(info, "digits"))
+    except Exception:
+        return sl, tp, []
+
+
+def _snap_stop_to_legal(price, ref, below, min_dist, digits):
+    """把单个止损/止盈价推到相对 ref 至少 min_dist 的合法一侧。
+
+    和 _fit_stop_price 的区别：价位已经越过 ref（在错误一侧）时也向合法边界外推，
+    保证持仓改单不会因为“价格刚越过止损”或买卖价差而发出无效价位。
+    """
+    if not price or min_dist <= 0 or ref <= 0:
+        return price
+    eps = 1e-9
+    step = 10 ** (-int(digits)) if digits and int(digits) > 0 else 0.0
+    if below:
+        if price < ref - eps and ref - price >= min_dist - eps:
+            return price
+        target = ref - min_dist - step
+        val = round(math.floor(target / step + 1e-9) * step, int(digits)) if step > 0 else target
+        while step > 0 and ref - val < min_dist - eps:
+            val = round(val - step, int(digits))
+        return val
+    if price > ref + eps and price - ref >= min_dist - eps:
+        return price
+    target = ref + min_dist + step
+    val = round(math.ceil(target / step - 1e-9) * step, int(digits)) if step > 0 else target
+    while step > 0 and val - ref < min_dist - eps:
+        val = round(val + step, int(digits))
+    return val
+
+
+def fit_position_stops(symbol, side, sl, tp):
+    """持仓修改止损/止盈：券商对**持仓**买单按现价买价(bid)、卖单按卖价(ask) 校验 stops_level。
+
+    和 modify_order 里持仓分支的参考价保持一致，不能再拿开仓的 ask/bid 反着算：
+    买卖价差 > 一个最小步长时，用开仓参考价推出来的止损改单时仍会因距离不足被拒。
+    """
+    try:
+        with _lock:
+            mt5 = terminal()
+            info = _require_symbol(mt5, symbol)
+            bid, ask = _tick(mt5, symbol)
+            side_l = str(side or "").strip().lower()
+            if side_l not in ("buy", "sell"):
+                return sl, tp, []
+            ref = bid if side_l == "buy" else ask
+            min_dist = _min_stop_distance(info)
+            digits = _int_field(info, "digits")
+            buy = side_l == "buy"
+            new_sl = _snap_stop_to_legal(float(sl or 0), ref, buy, min_dist, digits)
+            new_tp = _snap_stop_to_legal(float(tp or 0), ref, not buy, min_dist, digits)
+            notes = []
+            if new_sl != sl:
+                notes.append(f"止损 {_price_text(sl, digits)}→{_price_text(new_sl, digits)}")
+            if new_tp != tp:
+                notes.append(f"止盈 {_price_text(tp, digits)}→{_price_text(new_tp, digits)}")
+            if notes and min_dist > 0:
+                notes.append(f"按券商 stops_level 最小距离 {min_dist:g}")
+            return new_sl, new_tp, notes
     except Exception:
         return sl, tp, []
 

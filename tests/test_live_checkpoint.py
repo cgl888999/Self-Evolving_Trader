@@ -10,6 +10,7 @@ from web import live
 
 @pytest.fixture
 def market(tmp_path, monkeypatch):
+    monkeypatch.setattr(C, 'ENTRY_FILTER_ENABLED', False)   # 合成行情不满足入场过滤
     monkeypatch.setattr(live, 'LIVE_EP_DIR', tmp_path / 'episodes')
     monkeypatch.setattr(live, 'LIVE_CARDS_DIR', tmp_path / 'live_cards')
     monkeypatch.setattr(C, 'CARDS_DIR', tmp_path / 'cards')

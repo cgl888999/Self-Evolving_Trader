@@ -14,6 +14,8 @@ import pandas as pd
 
 from . import config as C
 from . import data as D
+from . import entry_filter
+from . import market_setup
 from . import prompt as P
 
 
@@ -55,7 +57,8 @@ class ZonePlan:
 class BarDecision:
     """逐根决策。action 之一：
     hold（不动）/ place_stop（挂突破单）/ place_limit（挂限价单）/
-    cancel（撤单）/ modify（持仓时把止损向盈利方向移动、延伸未触发的止盈）。
+    cancel（撤单）/ modify（持仓时把止损向盈利方向移动、延伸未触发的止盈）/
+    close（按当前收盘价主动平仓）。
     下单必须给 tp1 和 tp2（tp1 可等于 tp2）；盈亏比由 rules 锁在 [1.0,1.5]。
     """
     action: str
@@ -786,10 +789,29 @@ class EpisodeRunner:
             return False                    # 同一根的正常流程只决策一次；手动“立即分析”可以再决策
         st = self.state
         before = deepcopy(st)
-        _apply_decision(dec, st, ref_price=float(bar['close']))
+        trace = getattr(self.decider, "last_trace", None)
+        zone = {"upper": self.plan.upper, "lower": self.plan.lower,
+                "upper_band": list(self.upper_band), "lower_band": list(self.lower_band)}
+        if dec.action == "close":
+            # 主动平仓：按当前收盘价了结，结束本局（实盘由桥接在收尾时按市价平掉真实持仓）。
+            if st.position is None:
+                dec.reason = '未持仓，不能主动平仓。' + (dec.reason or '')
+                self.ep.steps.append(_snap(j, bar, st, dec, extra={
+                    "zone": zone, "trace": trace, "manual": manual, "applied": False}))
+                return True
+            st.pending = None
+            self.ep.steps.append(_snap(j, bar, st, dec, extra={
+                "zone": zone, "trace": trace, "manual": manual, "applied": True}))
+            self.engaged = True
+            self._finish_auto_exit(j, bar, float(bar['close']), "主动平仓")
+            return True
+        blocked = self._entry_blocked(dec, st, df, j)
+        if blocked:
+            dec.reason = f"入场过滤拦截：{blocked}。" + (dec.reason or '')
+        else:
+            _apply_decision(dec, st, ref_price=float(bar['close']))
         # 每根用 AI 重判的支撑/阻力更新区间带（只更新显示参考，不动已有挂单/持仓）。
         self._update_zone(dec, bar)
-        trace = getattr(self.decider, "last_trace", None)
         reverse_exit = (
             before.position is not None
             and dec.action in ("place_stop", "place_limit")
@@ -798,15 +820,29 @@ class EpisodeRunner:
             and before != st
         )
         self.ep.steps.append(_snap(j, bar, st, dec,
-                                   extra={"zone": {"upper": self.plan.upper, "lower": self.plan.lower,
-                                                   "upper_band": list(self.upper_band),
-                                                   "lower_band": list(self.lower_band)},
+                                   extra={"zone": zone,
                                           "trace": trace, "manual": manual, "applied": before != st,
                                           "reverse_exit": reverse_exit}))
         if before != st:
             self.engaged = True
             self._reviews.append((len(self._bars), self.ep.steps[-1], before, deepcopy(st)))
         return True
+
+    def _entry_blocked(self, dec, state, df, j) -> str:
+        """空仓开新单前的硬性入场过滤；返回拒绝原因（空串=通过）。"""
+        if dec.action not in ("place_stop", "place_limit") or state.position is not None:
+            return ""
+        if not getattr(C, "ENTRY_FILTER_ENABLED", True):
+            return ""
+        side = str(dec.side or "").strip().lower()
+        if side not in ("buy", "sell"):
+            return ""                       # 方向非法交给 _apply_decision 按原规则拒绝
+        try:
+            setup = market_setup.evaluate(df.iloc[max(0, j - C.CONTEXT_BARS + 1):j + 1])
+        except Exception:
+            setup = {}
+        ok, why = entry_filter.check(setup, side)
+        return "" if ok else why
 
     def _update_zone(self, dec: "BarDecision", bar):
         """AI 每根给的 upper/lower 重判支撑阻力：更新 plan 和区间带（显示用）。
@@ -950,7 +986,7 @@ def _apply_decision(dec: BarDecision, state: EpisodeState, ref_price: float | No
                 setattr(dec, field, price)
                 notes.append(f'{label} {old} → {price}')
         dec.reason = ('；'.join(notes) or '未提供有效的止损或止盈调整') + '。' + dec.reason
-    # close / hold: close 的即时平仓先不支持（用 auto_exit 出场），hold 不动
+    # close 在 commit_decision 里按当前收盘价直接了结（结束本局）；hold 不动
 
 
 def _final_R(pos: Position, exit_px: float, risk: float, outcome: str) -> float:

@@ -14,7 +14,8 @@ from copy import deepcopy
 import threading
 from pathlib import Path
 import pandas as pd
-from . import config as C, data as D, llm
+from . import config as C
+from . import market_setup, data as D, llm
 from .card_features import features, similarity
 from .prompt import delta_cvd_series, fmt_price, fmt_price_signed, fmt_signed_vol, fmt_vol
 
@@ -262,6 +263,8 @@ def extract_cards_from_episode(ep_dict: dict, df: pd.DataFrame) -> list[dict]:
             "reaction": deepcopy(extra.get('reaction')),
             "credit_R": credit,
             "market_context": deepcopy(dec.get('market_context') or {}),
+            # 程序算的客观行情特征（趋势/EMA斜率/距均线/区间位置），发卡时用于相似度匹配
+            "setup": market_setup.snapshot_features(win),
             "flow_effect": dec.get('flow_effect') or '',
             "counterfactual": deepcopy(extra.get('counterfactual')),
             # 最近 raw_n 根原始数据 + 更早那几十根的"关键结构"（大小周期都一样）
@@ -529,10 +532,23 @@ def pick_cards(cycle: str, around_time: int | None = None, market_context: dict 
                 continue
         pool.append(c)
     if query:
-        pool.sort(key=lambda c: similarity(query, features(c.get('market_context'))), reverse=True)
+        pool.sort(key=lambda c: similarity(query, features(_match_context(c))), reverse=True)
     pool.sort(key=lambda c: action_credit(c) is not None, reverse=True)
     wins, losses, _ = _split_win_loss(pool)
     return wins[:C.CARDS_PER_SIDE] + losses[:C.CARDS_PER_SIDE]
+
+
+def _match_context(card: dict) -> dict:
+    """经验卡用于相似度匹配的上下文：优先用保存的 setup，旧卡从最近 20 根 K 线反推。"""
+    ctx = card.get('market_context')
+    ctx = dict(ctx) if isinstance(ctx, dict) else {}
+    if 'setup' not in ctx:
+        setup = card.get('setup')
+        if not isinstance(setup, dict) or not setup:
+            setup = market_setup.features_from_bars_text(card.get('bars'))
+        if setup:
+            ctx['setup'] = setup
+    return ctx
 
 
 def _indent(s: str) -> str:

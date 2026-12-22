@@ -1048,6 +1048,7 @@
     else if (a === "filled") cls = "b-fill"; else if (a === "tp1_partial") cls = "b-tp1"; else if (a === "auto_exit") cls = "b-exit";
     else if (a === "cancel") cls = "b-cancel";
     else if (a === "modify") cls = "b-order";
+    else if (a === "close") cls = "b-exit";
     const side = (a === "place_stop" || a === "place_limit") ? (st.side === "buy" ? " · 多" : " · 空") : "";
     const status = st.applied === false && a !== 'hold' ? ' · 未执行' : '';
     return `<span class="badge ${cls}">${st.manual ? '手动 · ' : ''}${ACT[a] || a}${side}${status}</span>`;

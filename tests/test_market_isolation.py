@@ -12,6 +12,7 @@ from web import live, live_checkpoint
 
 @pytest.fixture
 def make(tmp_path, monkeypatch):
+    monkeypatch.setattr(C, 'ENTRY_FILTER_ENABLED', False)   # 合成行情不满足入场过滤
     monkeypatch.setattr(live, 'LIVE_EP_DIR', tmp_path / 'episodes')
     monkeypatch.setattr(live, 'LIVE_CARDS_DIR', tmp_path / 'cards')
     # 周期上下文与 H1 钩子现在是线程内独立的，不再需要在这里兜全局值

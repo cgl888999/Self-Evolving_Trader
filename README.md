@@ -241,7 +241,9 @@ python -m web.server          # http://127.0.0.1:8777/
 
 # 回测
 python -m sim.dummy_decider                 # 假 AI 回测基准
-python viz\serve.py                         # 回放器（先停掉实战服务，端口相同）
+python tools\backtest_ai.py --dry-run       # 当前规则真 AI 回测（先 dry-run，不调用模型）
+python tools\backtest_ai.py --n 3 --seed 42 # 真 AI 回测 3 局（会消耗 token）
+python viz\serve.py                         # 回放器：默认 8778，可与实战 8777 同时开
 ```
 
 **回测基准**：改引擎/规则后 `python -m sim.dummy_decider`（假 AI，不走提示词）应仍输出固定的一组统计；数字没变说明引擎行为没变。基准数值记录在本地，不随仓库公开。

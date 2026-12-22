@@ -426,6 +426,31 @@ class MT5TradeTests(unittest.TestCase):
         sl, tp, _ = mt5_trade.fit_stops("sell", 2000.0, 2000.05, 1999.9, 0.2, 2)
         self.assertEqual((sl, tp), (2000.21, 1999.79))
 
+    def test_fit_position_stops_uses_bid_for_buy_and_ask_for_sell(self):
+        # 默认行情 bid=2000.0 / ask=2000.2，stops_level 20×0.01=0.2
+        # 多头持仓止损按 bid 校验：1999.95 距 bid 太近 → 推到 1999.79
+        self.assertEqual(mt5_trade.fit_position_stops("XAUUSD", "buy", 1999.95, 2010.0)[:2],
+                         (1999.79, 2010.0))
+        self.assertEqual(mt5_trade.fit_position_stops("XAUUSD", "buy", 1999.5, 2010.0)[:2],
+                         (1999.5, 2010.0))
+        # 空头持仓止损按 ask 校验：2000.25 距 ask 太近 → 推到 2000.41
+        self.assertEqual(mt5_trade.fit_position_stops("XAUUSD", "sell", 2000.25, 1990.0)[:2],
+                         (2000.41, 1990.0))
+        # 买卖价差拉大：fit_market_stops（开仓用 ask）和 fit_position_stops（持仓用 bid）给出不同结果
+        self.fake.ticks["XAUUSD"] = SimpleNamespace(bid=100.0, ask=100.10)
+        self.assertEqual(mt5_trade.fit_position_stops("XAUUSD", "buy", 99.95, 105.0)[:2],
+                         (99.79, 105.0))
+        # 用持仓口径推出来的止损必须能通过 modify_order 的本地校验
+        opened = mt5_trade.open_market("XAUUSD", "buy", 0.01, 99.0, 105.0,
+                                       "SET 15m XAUUSD", 770333)
+        self.assertTrue(opened["ok"], opened)
+        ticket = opened["ticket"]
+        self.fake.ticks["XAUUSD"] = SimpleNamespace(bid=100.0, ask=100.10)
+        # 该品种最小距离 0.2（point .01 * 20）；99.95 会被拒，fit 后 99.79 应通过
+        self.assertEqual(mt5_trade.fit_position_stops("XAUUSD", "buy", 99.95, 105.0)[0], 99.79)
+        mod = mt5_trade.modify_order(ticket, sl=99.79, tp=105.0)
+        self.assertTrue(mod["ok"], mod)
+
     def test_fit_stops_lets_pending_and_market_orders_place(self):
         # AI 给的止损只离入场价 0.17（小于 stops_level 的 0.2）：原样发会被拒
         res = mt5_trade.place_pending("XAUUSD", "stop", "buy", 2010.0, 2009.83, 2020.0,

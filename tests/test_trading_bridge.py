@@ -13,7 +13,7 @@ import pytest
 
 from sim.engine import EpisodeState, Order, Position
 from web import trading_bridge
-from web.mt5_trade import fit_stops
+from web.mt5_trade import fit_stops, _snap_stop_to_legal
 
 
 class FakeTrade:
@@ -61,6 +61,16 @@ class FakeTrade:
         ref = self.ask if side == "buy" else self.bid
         return fit_stops(side, ref, sl, tp,
                          spec["stops_level"] * spec["point"], spec["digits"])
+
+    def fit_position_stops(self, symbol, side, sl, tp):
+        if self.bid is None or self.ask is None:
+            return sl, tp, []
+        spec = self.symbol_spec(symbol)
+        buy = side == "buy"
+        ref = self.bid if buy else self.ask
+        dist = spec["stops_level"] * spec["point"]
+        return (_snap_stop_to_legal(float(sl or 0), ref, buy, dist, spec["digits"]),
+                _snap_stop_to_legal(float(tp or 0), ref, not buy, dist, spec["digits"]), [])
 
     def calc_volume(self, symbol, sl_distance, risk_money):
         self.calls.append(("calc_volume", symbol, sl_distance, risk_money))
@@ -318,6 +328,24 @@ def test_position_stops_too_close_to_market_are_widened(env):
     for _ in range(3):
         env.bridge.sync()
     assert not any(c[0] in ("modify_order", "open_market") for c in env.fake.calls)
+
+
+def test_position_modify_stops_level_fits_against_bid_ask_by_side(env):
+    """持仓改止损：买单按 bid、卖单按 ask 校验 stops_level（和 modify_order 一致）。
+
+    买卖价差 > 最小步长时，若仍用开仓的 ask/bid 反着算，推出来的止损改单时依然会被拒。
+    """
+    env.fake.bid, env.fake.ask = 100.0, 100.10
+    pos = _position(side="buy", entry=99.0, sl=98.0, tp2=105.0)
+    env.engine.runner.state.position = pos
+    env.bridge.sync()                       # 开仓
+    env.fake.calls.clear()
+    pos.sl = 99.95                          # 距 bid 100.0 只有 0.05 < 0.2（stops_level）
+    env.bridge.sync()
+    mods = [c for c in env.fake.calls if c[0] == "modify_order"]
+    assert len(mods) == 1
+    assert mods[0][3] == 99.79              # bid 100.0 - 0.2 - 0.01，而不是 ask 口径的 99.89
+    assert env.bridge.snapshot()["position"]["sl"] == 99.79
 
 
 def test_rejected_pending_is_not_remembered(env):

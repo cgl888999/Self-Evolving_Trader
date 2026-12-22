@@ -390,8 +390,9 @@ class TradingBridge:
         if self._float_diff(cur_sl, want_sl) or self._float_diff(cur_tp, want_tp):
             # 持仓的止损/止盈是相对**当前价**校验 stops_level 的：靠得太近时向外推到合法距离，
             # 免得每轮改单都被拒（券商侧和模拟侧的止损差一点点，比完全挂不上单好得多）。
-            fit_sl, fit_tp, _ = mt5_trade.fit_market_stops(self.engine.symbol, want.side,
-                                                           want_sl, want_tp)
+            # 注意持仓改单的参考价：买单用 bid、卖单用 ask（和 modify_order 一致）。
+            fit_sl, fit_tp, _ = mt5_trade.fit_position_stops(self.engine.symbol, want.side,
+                                                             want_sl, want_tp)
             # 但止损只能收紧（往盈利方向移，比如 TP1 后移到入场价保本），
             # 绝不能因为 stops_level 把券商的止损往外推——那等于偷偷放大真实风险。
             if cur_sl is not None:

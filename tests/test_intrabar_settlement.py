@@ -23,6 +23,7 @@ def make_bar(t, o=99.0, h=100.0, l=98.0, c=99.0):
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
+    monkeypatch.setattr(C, 'ENTRY_FILTER_ENABLED', False)   # 聚焦盘中结算逻辑，不走入场过滤
     monkeypatch.setattr(live, 'LIVE_EP_DIR', tmp_path / 'episodes')
     monkeypatch.setattr(live, 'LIVE_CARDS_DIR', tmp_path / 'live_cards')
     monkeypatch.setattr(C, 'CARDS_DIR', tmp_path / 'cards')

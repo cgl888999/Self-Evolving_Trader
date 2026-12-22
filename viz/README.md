@@ -9,10 +9,11 @@
 
 **2. 本地服务器（支持自动加载 + 浏览器预览）**
 ```
-python -m http.server 8777 --bind 127.0.0.1 --directory viz
+python viz\serve.py                 # 默认 8778，不和实战 8777 冲突
+python viz\serve.py --port 8790     # 自定义端口
 ```
 把要看的局复制进 viz：`copy ..\episodes\ep_0008.json viz\`
-打开 `http://127.0.0.1:8777/replay.html?ep=ep_0008.json`
+打开 `http://127.0.0.1:8778/replay.html?ep=ep_0008.json`（或直接 `http://127.0.0.1:8778/replay.html` 从下拉框选局）
 
 ## 界面
 

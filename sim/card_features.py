@@ -40,12 +40,20 @@ def features(context: dict | None) -> dict:
             event = event.get('event') or event.get('type')
         if isinstance(event, str) and event:
             result['event.' + event[:60]] = True
+    # 通用行情结构特征（不依赖订单流/期权）：趋势、EMA 斜率/距离、区间位置、近3根涨跌。
+    # 没有订单流的数据源（MT5/回测/经验卡）也能按行情相似度挑经验卡。
+    setup = ctx.get('setup') or {}
+    take('setup', setup, 'ema_dist_atr ema_slope_atr pos20 ret3_atr')
+    trend = setup.get('trend')
+    if isinstance(trend, str) and trend:
+        result['setup.trend'] = trend
     return result
 
 
 # 差值达到此尺度按完全不相似计；各数据源先单独平均，避免字段较多的模块支配检索。
 _SCALES = {'atm_iv': .25, 'rr25': .1, 'hours_to_expiry': 168, 'spread_bps': 10,
-           'delta_zscore': 3, 'oi_change_pct': 5}
+           'delta_zscore': 3, 'oi_change_pct': 5,
+           'ema_dist_atr': 1.5, 'ema_slope_atr': 1.0, 'pos20': 0.5, 'ret3_atr': 1.5}
 
 
 def similarity(query: dict, candidate: dict) -> float:

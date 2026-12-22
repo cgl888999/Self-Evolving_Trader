@@ -45,6 +45,11 @@ def make_df(ohlc_list):
 
 
 class FeishuNotificationTests(unittest.TestCase):
+    def setUp(self):
+        self._entry_filter = patch.object(E.C, "ENTRY_FILTER_ENABLED", False)
+        self._entry_filter.start()
+        self.addCleanup(self._entry_filter.stop)
+
     def _run_bar_and_notify(self, eng, df, j, sent):
         prev_order = dataclasses.replace(eng.runner.state.pending) if eng.runner.state.pending else None
         prev_pos = dataclasses.replace(eng.runner.state.position) if eng.runner.state.position else None
