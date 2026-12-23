@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from sim import config as C, entry_filter, market_setup  # noqa: E402
+from sim import config as C, entry_filter, market_setup, rules  # noqa: E402
 
 
 def _df_from_rows(rows, *, with_i=False):
@@ -228,8 +228,15 @@ def main(argv=None):
             setup = market_setup.evaluate(bar_df) if len(bar_df) else {}
             htf_setup = market_setup.evaluate(htf_df) if len(htf_df) else {}
             cycle = dec.get("cycle") or d.get("cycle") or ""
+            final_sl = None
+            try:
+                final_sl, _, _ = rules.enforce(side, float(dec.get("entry")), float(dec.get("sl")),
+                                               float(dec.get("tp1")), float(dec.get("tp2")))
+            except Exception:
+                final_sl = None
             ok, why = entry_filter.check(setup, side, action=act, entry=float(dec.get("entry") or 0) or None,
-                                         close=close, htf_setup=htf_setup, htf_label=htf_label, cycle=cycle)
+                                         close=close, htf_setup=htf_setup, htf_label=htf_label, cycle=cycle,
+                                         sl=final_sl, symbol=str(d.get("symbol") or ""))
             row.update({"entry_ok": bool(ok), "entry_why": why if not ok else "",
                         "action": act, "side": side, "cycle": cycle,
                         "entry": dec.get("entry"), "bar_index": j})

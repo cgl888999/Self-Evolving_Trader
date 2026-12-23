@@ -17,6 +17,7 @@ from . import data as D
 from . import entry_filter
 from . import market_setup
 from . import prompt as P
+from . import rules
 
 
 # ---------- 决策协议 ----------
@@ -772,6 +773,9 @@ class EpisodeRunner:
             limit_bars = int(getattr(C, "PENDING_CANCEL_BARS", 8) or 0)
             if limit_bars > 0 and self._pending_age_bars(j) >= limit_bars:
                 self._expire_pending(j, bar_time, limit_bars)
+        # 小周期时间管理：持仓到期仍没有走出最低浮盈 -> 按收盘价离场，换下一次小周期机会。
+        if st.position is not None and self._small_tf_time_exit(df, j):
+            return
         if passive:
             # 停机时只执行已有指令，不用事后行情伪造当时的 AI 决策。
             self.ep.steps.append(_snap(j, bar, st, BarDecision('hold', reason='离线补算，仅执行原订单'),
@@ -881,6 +885,60 @@ class EpisodeRunner:
             })
         return True
 
+    def _fill_age_bars(self, j) -> int | None:
+        """距成交已经经过多少根已收盘 K 线（成交当根为 0）。"""
+        if self.ep is None:
+            return None
+        for s in reversed(self.ep.steps):
+            dec = s.get("decision") or {}
+            if dec.get("action") == "filled":
+                try:
+                    return max(0, int(j) - int(s.get("bar_index", j)))
+                except (TypeError, ValueError):
+                    return None
+        return None
+
+    def _small_tf_time_exit(self, df, j) -> bool:
+        """成交后第 N 根收盘仍没走出来（浮盈 < MIN_R）→ 小周期时间止损离场。
+
+        大周期只负责方向，小周期只做小周期这一段；不达标就结束，不等它拖成亏损。
+        已经达到 MIN_R 的单子不在此离场，继续交给移动止损/止盈。
+        """
+        if not getattr(C, "SMALL_TF_EXIT_ENABLED", True):
+            return False
+        st = self.state
+        p = st.position
+        if p is None or self.ep is None:
+            return False
+        bars = int(getattr(C, "SMALL_TF_EXIT_BARS", 10) or 0)
+        hard = int(getattr(C, "SMALL_TF_HARD_EXIT_BARS", 0) or 0)
+        if bars <= 0 and hard <= 0:
+            return False
+        age = self._fill_age_bars(j)
+        if age is None:
+            return False
+        try:
+            row = df.iloc[j]
+            close = float(row["close"])
+        except Exception:
+            row, close = None, float(p.entry)
+        risk = float(getattr(p, "initial_risk", 0) or st.risk or 0)
+        direction = 1 if p.side == "buy" else -1
+        profit_r = direction * (close - p.entry) / risk if risk > 0 else 0.0
+        min_r = float(getattr(C, "SMALL_TF_EXIT_MIN_R", 0.25) or 0.0)
+        stale_due = bars > 0 and age == bars and profit_r < min_r - 1e-9
+        hard_due = hard > 0 and age >= hard
+        if not (stale_due or hard_due):
+            return False
+        outcome = "小周期时间止损" if stale_due else "小周期持仓上限"
+        st.pending = None
+        bar = row if row is not None else {
+            "time": int(self._bars[-1]["time"]) if self._bars else 0,
+            "open": close, "high": close, "low": close, "close": close,
+        }
+        self._finish_auto_exit(j, bar, close, outcome)
+        return True
+
     def _close_blocked(self, st, df, j, bar) -> str:
         """主动平仓 close 的防守限制；返回拒绝原因（空串=通过）。"""
         p = st.position
@@ -974,10 +1032,21 @@ class EpisodeRunner:
                 htf_setup = market_setup.evaluate(htf_df)
         except Exception:
             htf_setup = None
+        # 品种止损/ATR 校验用“按盈亏比规则修正后的最终止损”，避免 AI 原始止损
+        # 太窄/太宽但会被 rules.enforce 改掉，导致校验口径与实际挂单不一致。
+        final_sl = None
+        try:
+            fsl, _, _ = rules.enforce(side, float(dec.entry), float(dec.sl),
+                                      float(dec.tp1), float(dec.tp2))
+            final_sl = fsl
+        except Exception:
+            final_sl = None
+        symbol = str(getattr(self.decider, "symbol", "") or "")
         ok, why = entry_filter.check(setup, side, action=dec.action,
                                      entry=float(dec.entry or 0) or None, close=close,
                                      htf_setup=htf_setup, htf_label=htf_label,
-                                     cycle=getattr(dec, "cycle", ""))
+                                     cycle=getattr(dec, "cycle", ""),
+                                     sl=final_sl, symbol=symbol)
         return "" if ok else why
 
     def _update_zone(self, dec: "BarDecision", bar):

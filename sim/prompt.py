@@ -442,6 +442,7 @@ TP1 平半仓后只能延伸 TP2。没有更远且合理的结构目标就 hold�
 4. 不追已经走完的行情：最近 3 根已沿交易方向走 ≥{ENTRY_MAX_CHASE_ATR} 个 ATR 时，程序会直接拦截所有新开仓（place_stop/place_limit 都不行），必须等回踩或整理后再启动；价格已在近 20 根区间 85% 以外时，只有在先回踩/整理（最近 3 根不是继续沿交易方向拉升）后再启动的二次突破才可做，不追连续拉升/连续下跌。
 5. {ENTRY_LIMIT_RULE}
 6. 突破单不要贴脸假突破：place_stop 入场价必须比当前收盘价顺势再远至少 {ENTRY_STOP_MIN_DIST_ATR} 个 ATR（做多 entry ≥ 收盘+{ENTRY_STOP_MIN_DIST_ATR}ATR，做空 entry ≤ 收盘−{ENTRY_STOP_MIN_DIST_ATR}ATR）；震荡区间内这个距离要求提高到至少 {ENTRY_RANGE_STOP_MIN_DIST_ATR} 个 ATR；最近 10 根区间宽度不足 {ENTRY_RANGE_MIN_WIDTH_ATR} 个 ATR 的窄区间/铁丝网禁止挂突破单（等区间扩张或回踩确认）。否则程序会拒绝；等价格真突破这个距离，或突破后回踩确认再挂。
+7. 止损与波动匹配：初始止损距离 |entry−sl| 必须落在【品种止损/ATR 参考】给出的该品种允许 ATR 范围内（不同品种范围不同，程序会按你的最终止损校验并拒绝超界单）。过窄容易被正常波动扫掉，过宽说明止损没有贴合结构；优先把止损放在结构位外侧并落在这个范围内。
 
 持仓管理（按市场环境动态处理：符合就扩大止盈，不符合就离场/收紧止损）：
 - 止盈越高越好：TP1/TP2 尽量放在更远的真实结构位（尤其趋势周期），不要为了容易触发而收近。TP1 平半仓后，只要趋势结构完好、动能强、价格顺势推进且接近或越过原 TP2，就继续用 modify 把 TP2 往下一个更远的结构目标延伸；回调或跌破 EMA20 期间不要乱拉远。
@@ -453,6 +454,7 @@ TP1 平半仓后只能延伸 TP2。没有更远且合理的结构目标就 hold�
   * 新止损优先放在最近摆动低/高点之外，但必须符合上面的浮盈门槛与缓冲；只能向盈利方向移动，不能放宽、不能越过现价；
   * TP1 半仓后程序已把止损移到入场价（若已更有利则保留），之后仍按同样节奏随浮盈继续慢慢上移。
 - 减少无依据的频繁操作：不要因为单根 K 线的小背离、小十字星或轻微停顿就匆忙挂反向平仓单又撤单；没有明确的趋势破坏信号时优先 hold，也禁止用贴着现价的限价平仓单变相“微利保本”。
+- 小周期时间管理：大周期只定趋势方向，当前周期只做小周期这一段行情。成交后第 {SMALL_TF_EXIT_BARS} 根已收盘 K 线时，若按收盘价浮盈仍低于 +{SMALL_TF_EXIT_MIN_R}R（包括亏损、横盘），程序会自动按收盘价平仓（小周期时间止损）；已经走出足够浮盈的单子才继续持有，交给移动止损/止盈。不要因为大周期趋势还在就死拿滞涨单，平掉后等待下一次小周期机会。
 
 开仓规则（仅 place_stop / place_limit，持仓后延伸止盈不重新调整盈亏比）：
 1. 必须给 entry、sl、tp1、tp2 四个价。tp1 可以等于 tp2。
@@ -525,6 +527,8 @@ def decide_system() -> str:
             .replace("{TRAIL_START_PROFIT_R}", f"{C.TRAIL_START_PROFIT_R:g}")
             .replace("{TRAIL_BUFFER_R}", f"{C.TRAIL_BUFFER_R:g}")
             .replace("{TRAIL_MIN_STEP_R}", f"{C.TRAIL_MIN_STEP_R:g}")
+            .replace("{SMALL_TF_EXIT_BARS}", f"{C.SMALL_TF_EXIT_BARS:g}")
+            .replace("{SMALL_TF_EXIT_MIN_R}", f"{C.SMALL_TF_EXIT_MIN_R:g}")
             .replace("{PENDING_CANCEL_BARS}", f"{C.PENDING_CANCEL_BARS:g}")
             .replace("{PENDING_MAX_PLACEMENTS}", f"{C.PENDING_MAX_PLACEMENTS:g}")
             .replace("{PENDING_CANCEL_COOLDOWN_BARS}", f"{C.PENDING_CANCEL_COOLDOWN_BARS:g}"))

@@ -179,11 +179,25 @@ ENTRY_LIMIT_MAX_EXT_ATR = 2.0
 # 入场距收盘 0.44 ATR），所以取 0.4 的温和收紧；普通突破单仍是 0.3。
 ENTRY_RANGE_STOP_MIN_DIST_ATR = 0.4
 ENTRY_RANGE_MIN_WIDTH_ATR = 1.2
+# “大周期定趋势、小周期做交易”：小周期行情在成交后规定根数内必须见分晓，不能无限死拿。
+# 规则：成交后第 SMALL_TF_EXIT_BARS 根已收盘 K 线时，按收盘价浮盈仍低于 SMALL_TF_EXIT_MIN_R
+# （包括亏损、横盘）→ 程序自动按收盘价平仓（小周期时间止损）；已经走出来的单子继续靠
+# 移动止损/止盈拿。依据 episodes_live 复盘：37 笔保留单中 N=10/0.25R 可把胜率 54%→62%、
+# 总R +10.49→+13.11R、最大回撤 -4.69→-3.34R；硬性最多持仓 N 根会砍掉大趋势盈利单，
+# 因此默认只做“到期不达标离场”，硬上限 SMALL_TF_HARD_EXIT_BARS 默认 0 关闭。
+SMALL_TF_EXIT_ENABLED = True
+SMALL_TF_EXIT_BARS = 10          # 成交后第 N 根已收盘 K 线检查一次（0=关闭）
+SMALL_TF_EXIT_MIN_R = 0.25       # 到期时收盘浮盈 < 0.25R 就离场；>= 0.25R 留给移动止损/止盈
+SMALL_TF_HARD_EXIT_BARS = 0      # 可选硬性持仓上限（根数，0=不限制）
+
 # 挂单频率限制（防止 AI 反复挂撤、白烧调用）：
 # 挂单被主动撤单或超时后 PENDING_CANCEL_COOLDOWN_BARS 根内不得再挂同方向开仓单；
 # 单局最多提交 PENDING_MAX_PLACEMENTS 次空仓开仓挂单（0=不限）。
 PENDING_CANCEL_COOLDOWN_BARS = 4
-PENDING_MAX_PLACEMENTS = 3
+PENDING_MAX_PLACEMENTS = 8          # 复盘：3 会误伤多笔 4 次以上调整后成交的盈利单；8 + 冷却4 平衡降频与收益
+# 按品种适配的止损/ATR 规则（见 sim/symbol_rules.py）：开关 + 表在模块里维护。
+# 引擎对最终止损 |entry - sl| / ATR 校验是否落在该品种允许范围内，提示词也会给出该品种参考范围。
+SYMBOL_ATR_RULES_ENABLED = True
 
 # 移动止损的节奏（盈利后慢慢上移，不要过早/过频把赢单砍成小赚）：
 # - 浮盈不足 TRAIL_START_PROFIT_R 不动止损；

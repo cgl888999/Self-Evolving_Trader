@@ -89,6 +89,8 @@ def main(argv=None) -> int:
     ap.add_argument("--no-cards", action="store_true", help="不发经验卡")
     ap.add_argument("--no-filter", action="store_true", help="关闭程序硬性入场过滤（A/B 旧行为）")
     ap.add_argument("--no-htf", action="store_true", help="关闭大周期趋势确认（A/B）")
+    ap.add_argument("--no-symbol-atr", action="store_true", help="关闭按品种的止损/ATR 规则（A/B）")
+    ap.add_argument("--no-small-tf-exit", action="store_true", help="关闭小周期时间止损（A/B）")
     ap.add_argument("--no-close-guard", action="store_true", help="关闭 close 防守限制（A/B）")
     ap.add_argument("--no-limit", action="store_true", help="禁止新的限价单 place_limit（只允许突破单）")
     ap.add_argument("--no-close", action="store_true", help="禁用 AI 主动平仓 close（只靠止盈/止损/移动止损/反向单出场）")
@@ -109,6 +111,9 @@ def main(argv=None) -> int:
     ap.add_argument("--trail-buffer", type=float, default=None, help="覆盖 C.TRAIL_BUFFER_R")
     ap.add_argument("--trail-step", type=float, default=None, help="覆盖 C.TRAIL_MIN_STEP_R")
     ap.add_argument("--pending-cancel-bars", type=int, default=None, help="覆盖 C.PENDING_CANCEL_BARS")
+    ap.add_argument("--small-tf-exit-bars", type=int, default=None, help="覆盖 C.SMALL_TF_EXIT_BARS")
+    ap.add_argument("--small-tf-exit-min-r", type=float, default=None, help="覆盖 C.SMALL_TF_EXIT_MIN_R")
+    ap.add_argument("--small-tf-hard-exit-bars", type=int, default=None, help="覆盖 C.SMALL_TF_HARD_EXIT_BARS")
     ap.add_argument("--dry-run", action="store_true", help="只检查数据/开局点，不调用模型")
     args = ap.parse_args(argv)
 
@@ -116,6 +121,10 @@ def main(argv=None) -> int:
         C.ENTRY_FILTER_ENABLED = False
     if args.no_htf:
         C.ENTRY_HTF_FILTER_ENABLED = False
+    if args.no_symbol_atr:
+        C.SYMBOL_ATR_RULES_ENABLED = False
+    if args.no_small_tf_exit:
+        C.SMALL_TF_EXIT_ENABLED = False
     if args.no_close_guard:
         C.AI_CLOSE_MAX_ABS_R = 0.0
         C.AI_CLOSE_REQUIRE_REVERSAL = False
@@ -135,7 +144,10 @@ def main(argv=None) -> int:
                        ("trail_start", "TRAIL_START_PROFIT_R"),
                        ("trail_buffer", "TRAIL_BUFFER_R"),
                        ("trail_step", "TRAIL_MIN_STEP_R"),
-                       ("pending_cancel_bars", "PENDING_CANCEL_BARS")):
+                       ("pending_cancel_bars", "PENDING_CANCEL_BARS"),
+                       ("small_tf_exit_bars", "SMALL_TF_EXIT_BARS"),
+                       ("small_tf_exit_min_r", "SMALL_TF_EXIT_MIN_R"),
+                       ("small_tf_hard_exit_bars", "SMALL_TF_HARD_EXIT_BARS")):
         value = getattr(args, name)
         if value is not None:
             setattr(C, attr, value)
@@ -153,12 +165,15 @@ def main(argv=None) -> int:
           f"（趋势≥{C.ENTRY_TREND_MIN_SCORE}/6, EMA斜率≥{C.ENTRY_MIN_EMA_SLOPE_ATR}ATR,"
           f" 距EMA≥{C.ENTRY_MIN_EMA_DIST_ATR}ATR, 突破距收盘≥{C.ENTRY_STOP_MIN_DIST_ATR}ATR)"
           f"  大周期确认={'关' if not C.ENTRY_HTF_FILTER_ENABLED else f'≥{C.ENTRY_HTF_MIN_SCORE}/6({C.HIGH_TF_LABEL})'}"
+          f"  品种止损ATR={'开' if getattr(C, 'SYMBOL_ATR_RULES_ENABLED', True) else '关'}"
           f"  追单上限={C.ENTRY_MAX_CHASE_ATR:g}ATR  震荡突破≥{C.ENTRY_RANGE_STOP_MIN_DIST_ATR:g}ATR"
           f"  限价单={'允许' if getattr(C, 'ENTRY_ALLOW_LIMIT', True) else '禁用'}"
           f"  close={'允许' if getattr(C, 'AI_CLOSE_ENABLED', True) else '禁用'}"
           f"(|R|≤{C.AI_CLOSE_MAX_ABS_R:g}, 需反向K={C.AI_CLOSE_REQUIRE_REVERSAL})"
           f"  移动止损(浮盈≥{C.TRAIL_START_PROFIT_R:g}R/缓冲{C.TRAIL_BUFFER_R:g}R/步长{C.TRAIL_MIN_STEP_R:g}R)"
           f"  挂单超时={C.PENDING_CANCEL_BARS}根/冷却{C.PENDING_CANCEL_COOLDOWN_BARS}根/上限{C.PENDING_MAX_PLACEMENTS}次"
+          f"  小周期时间止损={'开' if getattr(C, 'SMALL_TF_EXIT_ENABLED', True) else '关'}"
+          f"(第{C.SMALL_TF_EXIT_BARS:g}根<{C.SMALL_TF_EXIT_MIN_R:g}R, 硬上限={C.SMALL_TF_HARD_EXIT_BARS:g})"
           f"  MIN_TP1_ATR={C.MIN_TP1_ATR:g}  卡={'不发' if args.no_cards else f'每侧{C.CARDS_PER_SIDE}张'}"
           f"  模型={llm._model()}@{llm._base()}")
     if args.start_index is not None and args.n != 1:
@@ -203,6 +218,7 @@ def main(argv=None) -> int:
             "entry_stop_min_dist": C.ENTRY_STOP_MIN_DIST_ATR,
             "entry_htf_filter": bool(getattr(C, "ENTRY_HTF_FILTER_ENABLED", True)),
             "entry_htf_min": C.ENTRY_HTF_MIN_SCORE,
+            "symbol_atr_rules": bool(getattr(C, "SYMBOL_ATR_RULES_ENABLED", True)),
             "entry_max_chase_atr": C.ENTRY_MAX_CHASE_ATR,
             "entry_limit_max_ext_atr": C.ENTRY_LIMIT_MAX_EXT_ATR,
             "entry_range_stop_min_dist": C.ENTRY_RANGE_STOP_MIN_DIST_ATR,
@@ -213,6 +229,10 @@ def main(argv=None) -> int:
             "ai_close_require_reversal": bool(C.AI_CLOSE_REQUIRE_REVERSAL),
             "pending_max_placements": C.PENDING_MAX_PLACEMENTS,
             "pending_cancel_cooldown_bars": C.PENDING_CANCEL_COOLDOWN_BARS,
+            "small_tf_exit_enabled": bool(getattr(C, "SMALL_TF_EXIT_ENABLED", True)),
+            "small_tf_exit_bars": C.SMALL_TF_EXIT_BARS,
+            "small_tf_exit_min_r": C.SMALL_TF_EXIT_MIN_R,
+            "small_tf_hard_exit_bars": C.SMALL_TF_HARD_EXIT_BARS,
             "trail_start": C.TRAIL_START_PROFIT_R, "trail_buffer": C.TRAIL_BUFFER_R,
             "trail_step": C.TRAIL_MIN_STEP_R, "pending_cancel_bars": C.PENDING_CANCEL_BARS,
             "min_tp1_atr": C.MIN_TP1_ATR, "cards": not args.no_cards,
@@ -258,6 +278,8 @@ def main(argv=None) -> int:
                 "entry_stop_min_dist": C.ENTRY_STOP_MIN_DIST_ATR,
                 "entry_htf_filter": bool(getattr(C, "ENTRY_HTF_FILTER_ENABLED", True)),
                 "entry_htf_min": C.ENTRY_HTF_MIN_SCORE,
+                "symbol_atr_rules": bool(getattr(C, "SYMBOL_ATR_RULES_ENABLED", True)),
+            "symbol_atr_rules": bool(getattr(C, "SYMBOL_ATR_RULES_ENABLED", True)),
                 "entry_max_chase_atr": C.ENTRY_MAX_CHASE_ATR,
                 "entry_limit_max_ext_atr": C.ENTRY_LIMIT_MAX_EXT_ATR,
                 "entry_range_stop_min_dist": C.ENTRY_RANGE_STOP_MIN_DIST_ATR,
@@ -268,6 +290,14 @@ def main(argv=None) -> int:
                 "ai_close_require_reversal": bool(C.AI_CLOSE_REQUIRE_REVERSAL),
                 "pending_max_placements": C.PENDING_MAX_PLACEMENTS,
                 "pending_cancel_cooldown_bars": C.PENDING_CANCEL_COOLDOWN_BARS,
+                "small_tf_exit_enabled": bool(getattr(C, "SMALL_TF_EXIT_ENABLED", True)),
+                "small_tf_exit_bars": C.SMALL_TF_EXIT_BARS,
+                "small_tf_exit_min_r": C.SMALL_TF_EXIT_MIN_R,
+                "small_tf_hard_exit_bars": C.SMALL_TF_HARD_EXIT_BARS,
+            "small_tf_exit_enabled": bool(getattr(C, "SMALL_TF_EXIT_ENABLED", True)),
+            "small_tf_exit_bars": C.SMALL_TF_EXIT_BARS,
+            "small_tf_exit_min_r": C.SMALL_TF_EXIT_MIN_R,
+            "small_tf_hard_exit_bars": C.SMALL_TF_HARD_EXIT_BARS,
                 "trail_start": C.TRAIL_START_PROFIT_R, "trail_buffer": C.TRAIL_BUFFER_R,
                 "trail_step": C.TRAIL_MIN_STEP_R, "pending_cancel_bars": C.PENDING_CANCEL_BARS,
                 "min_tp1_atr": C.MIN_TP1_ATR, "cards": not args.no_cards,

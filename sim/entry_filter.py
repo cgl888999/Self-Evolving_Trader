@@ -14,18 +14,20 @@
 """
 from __future__ import annotations
 
-from . import config as C
+from . import config as C, symbol_rules
 
 
 def check(setup: dict | None, side: str, *, action: str = "",
           entry: float | None = None, close: float | None = None,
           htf_setup: dict | None = None, htf_label: str = "",
-          cycle: str = "") -> tuple[bool, str]:
+          cycle: str = "", sl: float | None = None,
+          symbol: str = "") -> tuple[bool, str]:
     """返回 (通过, 拒绝原因)。setup 来自 market_setup.evaluate()。
 
     action/entry/close 用于校验突破单的入场价不要贴着现价（贴脸假突破）。
     htf_setup 是同一套 market_setup.evaluate() 在更大周期上的结果（可为 None/数据不足）。
     cycle 是 AI 判断的当前周期，用于震荡区间的额外保护。
+    sl 是经过盈亏比规则修正后的最终止损价；symbol 用于取该品种的止损/ATR 范围。
     """
     if not getattr(C, "ENTRY_FILTER_ENABLED", True):
         return True, ""
@@ -63,6 +65,25 @@ def check(setup: dict | None, side: str, *, action: str = "",
                 label = str(htf_label or "大周期")
                 return False, (f"大周期 {label} 趋势条件本方 {int(htf_score)}/6，要求≥{need_htf}"
                                f"（大周期不确认，不做逆势/无趋势单）")
+
+    # 品种止损/ATR 适配：最终止损距离必须落在该品种允许的 ATR 范围内。
+    if (getattr(C, "SYMBOL_ATR_RULES_ENABLED", True) and sl is not None
+            and entry is not None and symbol):
+        atr = setup.get("atr")
+        try:
+            risk_atr = abs(float(entry) - float(sl)) / float(atr) if atr else None
+        except (TypeError, ValueError, ZeroDivisionError):
+            risk_atr = None
+        if risk_atr is not None:
+            rule = symbol_rules.rules_for(symbol)
+            low = float(rule.get("stop_atr_min") or 0.0)
+            high = float(rule.get("stop_atr_max") or 0.0)
+            if low > 0 and risk_atr < low - 1e-9:
+                return False, (f"初始止损距入场仅 {risk_atr:.2f} ATR < 该品种最小 {low:g} ATR"
+                               f"（过窄，容易被正常波动扫掉；把止损放到结构位外侧）")
+            if high > 0 and risk_atr > high + 1e-9:
+                return False, (f"初始止损距入场 {risk_atr:.2f} ATR > 该品种最大 {high:g} ATR"
+                               f"（过宽，风险/波动不匹配；收紧到结构位内侧）")
 
     # 追单限制：最近 3 根已经沿着交易方向走了 >= 阈值 ATR，不追。
     ret3 = setup.get("ret3_atr")

@@ -13,6 +13,7 @@ import time
 import pandas as pd
 from . import llm, prompt as P, config as C
 from . import market_setup
+from . import symbol_rules
 from .engine import ZonePlan, BarDecision, EpisodeState
 
 
@@ -472,6 +473,9 @@ class AIDecider:
             h1_setup = None
         snapshot_text = market_setup.describe(self._setup_snapshot, h1_setup,
                                               htf_label=C.HIGH_TF_LABEL)
+        sym_note = symbol_rules.describe(getattr(self, "symbol", ""))
+        if sym_note:
+            snapshot_text = (snapshot_text + "\n" + sym_note) if snapshot_text else sym_note
         dec_kw = {"min_tp1_pts": min_tp1_pts, "atr": atr, "extra": extra_text}
         if "include_flow" in inspect.signature(P.build_decide_prompt).parameters:
             dec_kw["include_flow"] = inc_flow
