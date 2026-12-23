@@ -80,6 +80,16 @@ def test_entry_filter_requires_trend_slope_and_distance():
                               entry=close - 0.2 * atr, close=close) == (True, "")
 
 
+def test_place_limit_can_be_disabled(monkeypatch):
+    good = market_setup.evaluate(_trend_df(up=True))
+    assert entry_filter.check(good, "buy", action="place_limit", entry=3299.0, close=3300.0) == (True, "")
+    monkeypatch.setattr(C, "ENTRY_ALLOW_LIMIT", False)
+    ok, why = entry_filter.check(good, "buy", action="place_limit", entry=3299.0, close=3300.0)
+    assert not ok and "限价单" in why
+    assert entry_filter.check(good, "buy", action="place_stop",
+                              entry=3300.0 + 0.8 * good["atr"], close=3300.0) == (True, "")
+
+
 def test_engine_blocks_entry_failing_filter():
     df = _trend_df(up=True)
     j = 80
@@ -171,3 +181,16 @@ def test_cards_rank_by_structure_setup(monkeypatch):
     monkeypatch.setattr(K, "load_cards", lambda _: [legacy, good])
     picked2 = K.pick_cards("上涨通道", None, {"symbol": "XAUUSD", "setup": feat})
     assert legacy in picked2 or good in picked2
+
+
+def test_close_action_can_be_disabled(monkeypatch):
+    df = _trend_df(up=True)
+    j = 80
+    r = _runner(df, j)
+    r.state.position = E.Position("buy", 100.0, 95.0, 110.0, 120.0, initial_risk=5.0)
+    r.state.risk = 5.0
+    monkeypatch.setattr(C, "AI_CLOSE_ENABLED", False)
+    r.commit_decision(df, j, E.BarDecision("close", reason="结构破坏离场"))
+    assert not r.done and r.state.position is not None
+    step = r.ep.steps[-1]
+    assert step["extra"]["applied"] is False and "已禁用主动平仓" in step["decision"]["reason"]

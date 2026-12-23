@@ -33,12 +33,28 @@ from sim.ai_decider import AIDecider
 from sim.engine import pick_start, run_episode
 
 
-def _summarize(results: list[dict]) -> None:
+def _summarize(results: list[dict]) -> dict:
     outcomes = collections.Counter(r["outcome"] for r in results)
     resolved = [r for r in results if r["R"] is not None]
     rs = [r["R"] for r in resolved]
     wins = [x for x in rs if x > 0]
     losses = [x for x in rs if x < 0]
+    metrics = {
+        "episodes": len(results), "resolved": len(rs),
+        "wins": len(wins), "losses": len(losses),
+        "win_rate": round(len(wins) / len(rs), 4) if rs else None,
+        "mean_R": round(sum(rs) / len(rs), 4) if rs else None,
+        "total_R": round(sum(rs), 4) if rs else 0.0,
+        "avg_win": round(sum(wins) / len(wins), 4) if wins else None,
+        "avg_loss": round(sum(losses) / len(losses), 4) if losses else None,
+        "payoff": round((sum(wins) / len(wins)) / abs(sum(losses) / len(losses)), 4)
+                  if wins and losses else None,
+        "profit_factor": round(sum(wins) / abs(sum(losses)), 4) if losses else None,
+        "best": round(max(rs), 4) if rs else None,
+        "worst": round(min(rs), 4) if rs else None,
+        "avg_calls": round(sum(r["calls"] for r in results) / len(results), 1) if results else 0,
+        "outcomes": dict(outcomes),
+    }
     print("\n===== 汇总 =====")
     print(f"总 {len(results)} 局，有结果 {len(rs)} 局；结局分布：")
     for name, n in outcomes.most_common():
@@ -60,6 +76,7 @@ def _summarize(results: list[dict]) -> None:
     print(f"总调用 {sum(r['calls'] for r in results)} 次，"
           f"prompt tokens {sum(r['prompt'] for r in results):,}，"
           f"completion tokens {sum(r['completion'] for r in results):,}")
+    return metrics
 
 
 def main(argv=None) -> int:
@@ -67,25 +84,62 @@ def main(argv=None) -> int:
     ap.add_argument("--n", type=int, default=1, help="跑多少局（默认 1）")
     ap.add_argument("--seed", type=int, default=42, help="随机种子（默认 42）")
     ap.add_argument("--start-index", type=int, default=None, help="指定开局 K 线下标（仅单局 --n 1 使用）")
+    ap.add_argument("--scheme", default="custom", help="方案名称（写入 meta/summary，便于排名）")
+    ap.add_argument("--out-dir", default=None, help="结果输出目录（默认 episodes/；实验方案放到 experiments/results/<方案>/）")
     ap.add_argument("--no-cards", action="store_true", help="不发经验卡")
     ap.add_argument("--no-filter", action="store_true", help="关闭程序硬性入场过滤（A/B 旧行为）")
+    ap.add_argument("--no-limit", action="store_true", help="禁止新的限价单 place_limit（只允许突破单）")
+    ap.add_argument("--no-close", action="store_true", help="禁用 AI 主动平仓 close（只靠止盈/止损/移动止损/反向单出场）")
     ap.add_argument("--no-save", action="store_true", help="不写 episodes/ 和 CSV")
     ap.add_argument("--write-cards", action="store_true", help="把回测产生的新经验卡写回卡库（默认不写）")
     ap.add_argument("--min-tp1-atr", type=float, default=None, help="覆盖 C.MIN_TP1_ATR（A/B 参数用）")
+    ap.add_argument("--cards-per-side", type=int, default=None, help="覆盖 C.CARDS_PER_SIDE")
+    ap.add_argument("--trend-min-score", type=int, default=None, help="覆盖 C.ENTRY_TREND_MIN_SCORE")
+    ap.add_argument("--ema-slope-min", type=float, default=None, help="覆盖 C.ENTRY_MIN_EMA_SLOPE_ATR")
+    ap.add_argument("--ema-dist-min", type=float, default=None, help="覆盖 C.ENTRY_MIN_EMA_DIST_ATR")
+    ap.add_argument("--stop-min-dist", type=float, default=None, help="覆盖 C.ENTRY_STOP_MIN_DIST_ATR")
+    ap.add_argument("--trail-start", type=float, default=None, help="覆盖 C.TRAIL_START_PROFIT_R")
+    ap.add_argument("--trail-buffer", type=float, default=None, help="覆盖 C.TRAIL_BUFFER_R")
+    ap.add_argument("--trail-step", type=float, default=None, help="覆盖 C.TRAIL_MIN_STEP_R")
+    ap.add_argument("--pending-cancel-bars", type=int, default=None, help="覆盖 C.PENDING_CANCEL_BARS")
     ap.add_argument("--dry-run", action="store_true", help="只检查数据/开局点，不调用模型")
     args = ap.parse_args(argv)
 
     if args.no_filter:
         C.ENTRY_FILTER_ENABLED = False
-    if args.min_tp1_atr is not None:
-        C.MIN_TP1_ATR = float(args.min_tp1_atr)
+    if args.no_limit:
+        C.ENTRY_ALLOW_LIMIT = False
+    if args.no_close:
+        C.AI_CLOSE_ENABLED = False
+    for name, attr in (("min_tp1_atr", "MIN_TP1_ATR"), ("cards_per_side", "CARDS_PER_SIDE"),
+                       ("trend_min_score", "ENTRY_TREND_MIN_SCORE"),
+                       ("ema_slope_min", "ENTRY_MIN_EMA_SLOPE_ATR"),
+                       ("ema_dist_min", "ENTRY_MIN_EMA_DIST_ATR"),
+                       ("stop_min_dist", "ENTRY_STOP_MIN_DIST_ATR"),
+                       ("trail_start", "TRAIL_START_PROFIT_R"),
+                       ("trail_buffer", "TRAIL_BUFFER_R"),
+                       ("trail_step", "TRAIL_MIN_STEP_R"),
+                       ("pending_cancel_bars", "PENDING_CANCEL_BARS")):
+        value = getattr(args, name)
+        if value is not None:
+            setattr(C, attr, value)
+    if args.out_dir:
+        out = Path(args.out_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        C.EPISODES_DIR = out
+        C.EPISODES_CSV = out / "episodes.csv"
 
     df = D.load_m15()
     print(f"数据: {len(df)} 根 {C.BASE_TF_LABEL} K 线，"
           f"{int(df['time'].iloc[0])} ~ {int(df['time'].iloc[-1])}（{C.M15_PATH}）")
+    print(f"方案: {args.scheme}  输出: {args.out_dir or C.EPISODES_DIR}")
     print(f"规则: 入场过滤={'关' if not C.ENTRY_FILTER_ENABLED else '开'}"
           f"（趋势≥{C.ENTRY_TREND_MIN_SCORE}/6, EMA斜率≥{C.ENTRY_MIN_EMA_SLOPE_ATR}ATR,"
-          f" 距EMA≥{C.ENTRY_MIN_EMA_DIST_ATR}ATR）"
+          f" 距EMA≥{C.ENTRY_MIN_EMA_DIST_ATR}ATR, 突破距收盘≥{C.ENTRY_STOP_MIN_DIST_ATR}ATR)"
+          f"  限价单={'允许' if getattr(C, 'ENTRY_ALLOW_LIMIT', True) else '禁用'}"
+          f"  close={'允许' if getattr(C, 'AI_CLOSE_ENABLED', True) else '禁用'}"
+          f"  移动止损(浮盈≥{C.TRAIL_START_PROFIT_R:g}R/缓冲{C.TRAIL_BUFFER_R:g}R/步长{C.TRAIL_MIN_STEP_R:g}R)"
+          f"  挂单超时={C.PENDING_CANCEL_BARS}根"
           f"  MIN_TP1_ATR={C.MIN_TP1_ATR:g}  卡={'不发' if args.no_cards else f'每侧{C.CARDS_PER_SIDE}张'}"
           f"  模型={llm._model()}@{llm._base()}")
     if args.start_index is not None and args.n != 1:
@@ -122,8 +176,16 @@ def main(argv=None) -> int:
             "prompt_tokens": ai.usage["prompt"], "completion_tokens": ai.usage["completion"],
             "calls": ai.usage["calls"], "cache_hit": ai.usage.get("cache_hit", 0),
             "cache_miss": ai.usage.get("cache_miss", 0),
-            "train_only": True, "seed": args.seed + k,
+            "train_only": True, "seed": args.seed + k, "scheme": args.scheme,
             "entry_filter": bool(C.ENTRY_FILTER_ENABLED),
+            "entry_trend_min": C.ENTRY_TREND_MIN_SCORE,
+            "entry_ema_slope_min": C.ENTRY_MIN_EMA_SLOPE_ATR,
+            "entry_ema_dist_min": C.ENTRY_MIN_EMA_DIST_ATR,
+            "entry_stop_min_dist": C.ENTRY_STOP_MIN_DIST_ATR,
+            "entry_allow_limit": bool(getattr(C, "ENTRY_ALLOW_LIMIT", True)),
+            "ai_close_enabled": bool(getattr(C, "AI_CLOSE_ENABLED", True)),
+            "trail_start": C.TRAIL_START_PROFIT_R, "trail_buffer": C.TRAIL_BUFFER_R,
+            "trail_step": C.TRAIL_MIN_STEP_R, "pending_cancel_bars": C.PENDING_CANCEL_BARS,
             "min_tp1_atr": C.MIN_TP1_ATR, "cards": not args.no_cards,
             "cards_per_side": C.CARDS_PER_SIDE,
         }
@@ -150,8 +212,31 @@ def main(argv=None) -> int:
         print(f"  {episode_id}: {ep.outcome} {r_txt}  周期={ep.cycle}  "
               f"调用={ai.usage['calls']}  用时={time.time()-ts:.0f}s", flush=True)
 
-    print(f"\n总用时 {time.time()-t0:.0f}s")
-    _summarize(results)
+    elapsed = time.time() - t0
+    print(f"\n总用时 {elapsed:.0f}s")
+    metrics = _summarize(results)
+    if not args.no_save:
+        out = Path(args.out_dir) if args.out_dir else C.EPISODES_DIR
+        out.mkdir(parents=True, exist_ok=True)
+        summary = {
+            "scheme": args.scheme, "seed": args.seed, "n": args.n,
+            "elapsed_s": round(elapsed), "metrics": metrics,
+            "rules": {
+                "entry_filter": bool(C.ENTRY_FILTER_ENABLED),
+                "entry_trend_min": C.ENTRY_TREND_MIN_SCORE,
+                "entry_ema_slope_min": C.ENTRY_MIN_EMA_SLOPE_ATR,
+                "entry_ema_dist_min": C.ENTRY_MIN_EMA_DIST_ATR,
+                "entry_stop_min_dist": C.ENTRY_STOP_MIN_DIST_ATR,
+                "entry_allow_limit": bool(getattr(C, "ENTRY_ALLOW_LIMIT", True)),
+                "ai_close_enabled": bool(getattr(C, "AI_CLOSE_ENABLED", True)),
+                "trail_start": C.TRAIL_START_PROFIT_R, "trail_buffer": C.TRAIL_BUFFER_R,
+                "trail_step": C.TRAIL_MIN_STEP_R, "pending_cancel_bars": C.PENDING_CANCEL_BARS,
+                "min_tp1_atr": C.MIN_TP1_ATR, "cards": not args.no_cards,
+                "cards_per_side": C.CARDS_PER_SIDE,
+            },
+            "episodes": results,
+        }
+        (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     return 0
 
 

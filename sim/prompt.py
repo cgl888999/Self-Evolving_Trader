@@ -416,7 +416,7 @@ ema20 是20根指数均线（只用该根及之前的收盘价算，无未来信
 - place_limit：挂限价单（价格回到某价才成交）。
 - cancel：撤掉当前挂单。
 - modify：仅持仓时可用：可以把止损向盈利方向移动（保本或追踪止损，只能收紧不能放宽、不能越过现价），也可以把尚未触发的止盈目标向盈利方向延伸。
-- close：仅持仓时可用：按当前 K 线收盘价主动平仓（实盘按市价平掉真实持仓），用于市场环境/结构已经不符合持仓依据时立即离场；平仓后本局结束，不反手开新仓。
+- close：{CLOSE_ACTION_RULE}
 
 新开仓订单类型偏好（仅针对空仓开新单；持仓期间的反向平仓触发单不受此限）：
 - 趋势周期（极速上涨、极速下跌、上涨通道、下跌通道）：尽量多用突破单（place_stop），等价格顺势突破信号棒高/低点或关键结构确认再成交；尽量少用限价单（place_limit），不要为了拿更好价格或照搬参考资料里的“回调/均线挂限价”而逆势接单，没有清晰突破信号宁可 hold。
@@ -440,7 +440,7 @@ TP1 平半仓后只能延伸 TP2。没有更远且合理的结构目标就 hold�
 2. EMA20 斜率：交易方向上 EMA20 最近5根斜率至少 {ENTRY_MIN_EMA_SLOPE_ATR} 个 ATR（均线走平或反向不做）。
 3. 价格位置：收盘必须在 EMA20 顺势一侧、且距离至少 {ENTRY_MIN_EMA_DIST_ATR} 个 ATR（贴着均线或缠绕区不做）。
 4. 不追已经走完的行情：最近 3 根已沿交易方向走超过 1 个 ATR，或价格已在近 20 根区间 85% 以外的极端位置时，不追突破，等回踩/整理后的二次突破再挂。
-5. 限价单 place_limit 只在震荡区间边缘、出现明确拒绝 K 线（长影/吞没）并按结构放止损时才允许；趋势周期优先突破确认 place_stop；没有清晰信号就 hold。
+5. {ENTRY_LIMIT_RULE}
 6. 突破单不要贴脸假突破：place_stop 入场价必须比当前收盘价顺势再远至少 {ENTRY_STOP_MIN_DIST_ATR} 个 ATR（做多 entry ≥ 收盘+{ENTRY_STOP_MIN_DIST_ATR}ATR，做空 entry ≤ 收盘−{ENTRY_STOP_MIN_DIST_ATR}ATR），否则程序会拒绝；等价格真突破这个距离，或突破后回踩确认再挂。
 
 持仓管理（按市场环境动态处理：符合就扩大止盈，不符合就离场/收紧止损）：
@@ -495,16 +495,38 @@ modify 时 entry 必须填 0；要移动止损就填新的 sl，要延伸止盈�
 def decide_system() -> str:
     """逐根决策的 system（seed + 规则），周期/参数替换后逐字稳定，可作缓存前缀。"""
     base, high = C.BASE_TF_LABEL, C.HIGH_TF_LABEL
+    limit_rule = ("限价单 place_limit 只在震荡区间边缘、出现明确拒绝 K 线（长影/吞没）并按结构放止损时才允许；"
+                  "趋势周期优先突破确认 place_stop；没有清晰信号就 hold。"
+                  if getattr(C, "ENTRY_ALLOW_LIMIT", True) else
+                  "本方案禁止新的限价单 place_limit（程序会直接拒绝）：空仓开新仓只能用 place_stop 突破单；"
+                  "没有清晰信号就 hold。")
+    close_rule = ("仅持仓时可用：按当前 K 线收盘价主动平仓（实盘按市价平掉真实持仓），"
+                  "用于市场环境/结构已经不符合持仓依据时立即离场；平仓后本局结束，不反手开新仓。"
+                  if getattr(C, "AI_CLOSE_ENABLED", True) else
+                  "本方案已禁用主动平仓 close（输出 close 会被程序拒绝）；"
+                  "离场只能用止盈/止损/移动止损/反向平仓触发单或到时间自动出场。")
     text = (DECIDE_SYSTEM
             .replace("{MIN_TP1_ATR}", f"{C.MIN_TP1_ATR:g}")
             .replace("{ENTRY_TREND_MIN_SCORE}", f"{C.ENTRY_TREND_MIN_SCORE:g}")
             .replace("{ENTRY_MIN_EMA_SLOPE_ATR}", f"{C.ENTRY_MIN_EMA_SLOPE_ATR:g}")
             .replace("{ENTRY_MIN_EMA_DIST_ATR}", f"{C.ENTRY_MIN_EMA_DIST_ATR:g}")
             .replace("{ENTRY_STOP_MIN_DIST_ATR}", f"{C.ENTRY_STOP_MIN_DIST_ATR:g}")
+            .replace("{ENTRY_LIMIT_RULE}", limit_rule)
+            .replace("{CLOSE_ACTION_RULE}", close_rule)
             .replace("{TRAIL_START_PROFIT_R}", f"{C.TRAIL_START_PROFIT_R:g}")
             .replace("{TRAIL_BUFFER_R}", f"{C.TRAIL_BUFFER_R:g}")
             .replace("{TRAIL_MIN_STEP_R}", f"{C.TRAIL_MIN_STEP_R:g}")
             .replace("{PENDING_CANCEL_BARS}", f"{C.PENDING_CANCEL_BARS:g}"))
+    if not getattr(C, "AI_CLOSE_ENABLED", True):
+        text = (text
+                .replace("注意：持仓时可以用 close 按当前收盘价主动平仓（实盘按市价平掉真实持仓），"
+                         "也可以挂反向平仓触发单、移动止损、止盈/止损或到时间自动出场。",
+                         "注意：本方案不能用 close 主动平仓，持仓时靠反向平仓触发单、移动止损、"
+                         "止盈/止损或到时间自动出场。")
+                .replace("用 close 按当前收盘价主动平仓；也可以用 modify 把止损上移/下移保护到更有利的位置，"
+                         "或用反向平仓触发单防守离场。",
+                         "用 modify 把止损上移/下移保护到更有利的位置，或用反向平仓触发单防守离场；"
+                         "本方案不能 close 主动平仓。"))
     return _system_with_seed(text)
 
 
@@ -653,9 +675,10 @@ def build_decide_prompt(ctx: pd.DataFrame, state_text: str, cycle: str,
 def state_to_text(state) -> str:
     if state.position is not None:
         p = state.position
+        close_note = "；结构破坏可 close 平仓" if getattr(C, "AI_CLOSE_ENABLED", True) else ""
         text = (f"持仓: {p.side} 入场{fmt_price(p.entry)} 止损{fmt_price(p.sl)} "
                 f"tp1={fmt_price(p.tp1)} tp2={fmt_price(p.tp2)} "
-                f"{'(TP1已平半仓，剩半仓止损可向盈利方向移动，可延伸TP2；结构破坏可 close 平仓)' if p.half_closed else '(止损可向盈利方向移动、不能放宽；TP1 平半仓后会自动移到入场价；可延伸TP1或TP2；结构破坏可 close 平仓)'}")
+                f"{'(TP1已平半仓，剩半仓止损可向盈利方向移动，可延伸TP2' + close_note + ')' if p.half_closed else '(止损可向盈利方向移动、不能放宽；TP1 平半仓后会自动移到入场价；可延伸TP1或TP2' + close_note + ')'}")
         if state.pending is not None and state.pending.side != p.side:
             o = state.pending
             text += (f"\n已挂反向平仓单: {o.kind} {o.side} 触发价{fmt_price(o.entry)}"

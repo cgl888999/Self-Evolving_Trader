@@ -800,6 +800,11 @@ class EpisodeRunner:
                 "upper_band": list(self.upper_band), "lower_band": list(self.lower_band)}
         if dec.action == "close":
             # 主动平仓：按当前收盘价了结，结束本局（实盘由桥接在收尾时按市价平掉真实持仓）。
+            if not getattr(C, "AI_CLOSE_ENABLED", True):
+                dec.reason = '当前规则已禁用主动平仓 close。' + (dec.reason or '')
+                self.ep.steps.append(_snap(j, bar, st, dec, extra={
+                    "zone": zone, "trace": trace, "manual": manual, "applied": False}))
+                return True
             if st.position is None:
                 dec.reason = '未持仓，不能主动平仓。' + (dec.reason or '')
                 self.ep.steps.append(_snap(j, bar, st, dec, extra={

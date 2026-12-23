@@ -144,13 +144,20 @@ PROMPT_SESSION_RESET = True      # 每个交易日开盘后第一次决策：新
 # 入场过滤（程序硬性拦截：不满足就不让挂新单；只拦空仓开新单，不拦持仓后的反向平仓单）。
 # 依据实盘 80 笔带标签交易：顺势方向上 EMA20 斜率>=0.5ATR 的 TP1 命中率 38%、
 # 斜率<=0 只有 16%；距 EMA20 <0.5ATR 只有 8%；趋势六条件本方>=4/6 比不足时更高。
+# 黄金 15m 10 局多方案回测综合第一（S4_loose_entry）采用放宽阈值：趋势≥3/6、斜率/距离/突破距离≥0.3。
 ENTRY_FILTER_ENABLED = True
-ENTRY_TREND_MIN_SCORE = 4          # 趋势六条件里本方至少满足几项
-ENTRY_MIN_EMA_SLOPE_ATR = 0.5      # EMA20 最近 5 根斜率（ATR 倍数）至少这么大
-ENTRY_MIN_EMA_DIST_ATR = 0.5       # 收盘距 EMA20（顺势侧，ATR 倍数）至少这么大
+ENTRY_TREND_MIN_SCORE = 3          # 趋势六条件里本方至少满足几项（S4: 3）
+ENTRY_MIN_EMA_SLOPE_ATR = 0.3      # EMA20 最近 5 根斜率（ATR 倍数）至少这么大（S4: 0.3）
+ENTRY_MIN_EMA_DIST_ATR = 0.3       # 收盘距 EMA20（顺势侧，ATR 倍数）至少这么大（S4: 0.3）
 # 突破单入场价必须比当前收盘顺势再远至少这么多 ATR：贴着脸的“微突破”假突破概率高
-# （实盘 80 笔统计：入场距收盘 >=0.7ATR 命中率 41%，<0.3ATR 只有 14~18%）。
-ENTRY_STOP_MIN_DIST_ATR = 0.5
+# （实盘 80 笔统计：入场距收盘 >=0.7ATR 命中率 41%，<0.3ATR 只有 14~18%；S4: 0.3）。
+ENTRY_STOP_MIN_DIST_ATR = 0.3
+# 是否允许空仓新挂限价单 place_limit。实盘 80 笔统计里限价单 TP1 命中率只有 16%（突破单 30%），
+# S4 回测里唯一一笔限价单也亏 -0.73R；实验方案 S9_stop_only 会把它设为 False 只允许突破单。
+ENTRY_ALLOW_LIMIT = True
+# 是否允许 AI 用 close 主动平仓。实盘/回测汇总里主动平仓目前全部是亏损离场（会拉低胜率），
+# 实验方案 S12_no_close 会设为 False 只靠止盈/止损/移动止损/反向平仓触发单出场。
+AI_CLOSE_ENABLED = True
 
 # 移动止损的节奏（盈利后慢慢上移，不要过早/过频把赢单砍成小赚）：
 # - 浮盈不足 TRAIL_START_PROFIT_R 不动止损；
