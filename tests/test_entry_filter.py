@@ -57,7 +57,10 @@ def test_market_setup_trend_six_conditions():
     assert "EMA20 最近5根斜率" in text and "20根区间位置" in text
 
 
-def test_entry_filter_requires_trend_slope_and_distance():
+def test_entry_filter_requires_trend_slope_and_distance(monkeypatch):
+    # 这里验证严格阈值下的行为；默认配置为了增加笔数已放宽趋势/斜率门槛
+    monkeypatch.setattr(C, "ENTRY_TREND_MIN_SCORE", 3)
+    monkeypatch.setattr(C, "ENTRY_MIN_EMA_SLOPE_ATR", 0.3)
     good = market_setup.evaluate(_trend_df(up=True))
     assert entry_filter.check(good, "buy") == (True, "")
     ok, why = entry_filter.check(good, "sell")
@@ -68,8 +71,11 @@ def test_entry_filter_requires_trend_slope_and_distance():
     # 空头镜像
     assert entry_filter.check({"bear_count": 5, "ema_slope_atr": -1.0, "ema_dist_atr": -1.0}, "sell") == (True, "")
 
-    # 突破单贴脸假突破：入场价距现价不足 0.5 ATR 被拒，够远才通过
-    close, atr = 3300.0, good["atr"]
+    # 突破单贴脸假突破：入场价距现价不足 0.3 ATR 被拒，够远才通过
+    atr = good["atr"]
+    hi5 = good["prior5_high"]
+    # 保持已突破前5根高点（突破过滤通过），专门验证距现价的距离过滤
+    close = hi5 + 0.5 * atr
     ok, why = entry_filter.check(good, "buy", action="place_stop",
                                  entry=close + 0.2 * atr, close=close)
     assert not ok and "距现价" in why
@@ -87,7 +93,8 @@ def test_place_limit_can_be_disabled(monkeypatch):
     ok, why = entry_filter.check(good, "buy", action="place_limit", entry=3299.0, close=3300.0)
     assert not ok and "限价单" in why
     assert entry_filter.check(good, "buy", action="place_stop",
-                              entry=3300.0 + 0.8 * good["atr"], close=3300.0) == (True, "")
+                              entry=good["prior5_high"] + 0.8 * good["atr"],
+                              close=good["prior5_high"] + 0.4 * good["atr"]) == (True, "")
 
 
 def test_engine_blocks_entry_failing_filter():

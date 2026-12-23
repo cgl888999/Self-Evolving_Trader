@@ -96,18 +96,23 @@ def test_entry_filter_chase_and_limit_overextension(monkeypatch):
 def test_entry_filter_range_cycle_stricter_stop_and_narrow_range():
     good = market_setup.evaluate(_trend_df(up=True))
     atr = good["atr"]
+    hi5 = good["prior5_high"]
+    # 现价在前5根高点之上 0.2ATR；entry=close+0.35 -> 距前高 0.55ATR（突破过滤通过）
+    close = hi5 + 0.2 * atr
     base = dict(good, range10_width_atr=2.5)
     ok, why = entry_filter.check(base, "buy", action="place_stop",
-                                 entry=3300 + 0.35 * atr, close=3300.0, cycle="震荡区间")
+                                 entry=close + 0.35 * atr, close=close, cycle="震荡区间")
     assert not ok and "震荡区间" in why
     assert entry_filter.check(base, "buy", action="place_stop",
-                              entry=3300 + 0.45 * atr, close=3300.0, cycle="震荡区间") == (True, "")
+                              entry=close + 0.45 * atr, close=close, cycle="震荡区间") == (True, "")
+    # 非震荡区间 0.35 ATR 仍按 0.3 门槛通过（且已突破前高 0.55ATR）
     assert entry_filter.check(base, "buy", action="place_stop",
-                              entry=3300 + 0.4 * atr, close=3300.0, cycle="上涨通道") == (True, "")
+                              entry=close + 0.35 * atr, close=close, cycle="上涨通道") == (True, "")
     narrow = dict(base, range10_width_atr=1.0)
     ok, why = entry_filter.check(narrow, "buy", action="place_stop",
-                                 entry=3300 + 0.8 * atr, close=3300.0, cycle="震荡区间")
+                                 entry=close + 0.8 * atr, close=close, cycle="震荡区间")
     assert not ok and "窄区间" in why
+    # 限价单不受突破前5根极值限制
     assert entry_filter.check(narrow, "buy", action="place_limit",
                               entry=3299.0, close=3300.0, cycle="震荡区间") == (True, "")
 
@@ -210,3 +215,72 @@ def test_pending_max_placements_per_episode(monkeypatch):
     r.commit_decision(df, 4, buy_at(116.0))
     assert "挂单频率限制" in r.ep.steps[-1]["decision"]["reason"]
     assert "上限 3" in r.ep.steps[-1]["decision"]["reason"]
+
+
+def test_entry_filter_requires_breakout_beyond_prior_5_extreme(monkeypatch):
+    monkeypatch.setattr(C, "ENTRY_BREAKOUT_FILTER_ENABLED", True)
+    monkeypatch.setattr(C, "ENTRY_PRIOR_TOUCH_FILTER_ENABLED", False)
+    good = market_setup.evaluate(_trend_df(up=True))
+    atr = good["atr"]
+    hi5 = good["prior5_high"]
+    close = hi5 + 0.1 * atr
+    # 做多：只比前5根高点高 0.2ATR < 0.5 -> 拦截
+    ok, why = entry_filter.check(good, "buy", action="place_stop",
+                                 entry=hi5 + 0.2 * atr, close=close)
+    assert not ok and "前5根高点" in why
+    # 高 0.6ATR 且距现价 0.5ATR -> 通过
+    assert entry_filter.check(good, "buy", action="place_stop",
+                              entry=hi5 + 0.6 * atr, close=close) == (True, "")
+    # 限价单不受这条限制
+    assert entry_filter.check(good, "buy", action="place_limit",
+                              entry=hi5 - 0.5 * atr, close=close) == (True, "")
+
+    bad = market_setup.evaluate(_trend_df(up=False))
+    lo5 = bad["prior5_low"]
+    close_s = lo5 - 0.1 * atr
+    ok, why = entry_filter.check(bad, "sell", action="place_stop",
+                                 entry=lo5 - 0.2 * atr, close=close_s)
+    assert not ok and "前5根低点" in why
+    assert entry_filter.check(bad, "sell", action="place_stop",
+                              entry=lo5 - 0.6 * atr, close=close_s) == (True, "")
+
+
+def test_entry_filter_breakout_can_be_disabled(monkeypatch):
+    monkeypatch.setattr(C, "ENTRY_PRIOR_TOUCH_FILTER_ENABLED", False)
+    good = market_setup.evaluate(_trend_df(up=True))
+    hi5 = good["prior5_high"]
+    atr = good["atr"]
+    # 入场价只高前高 0.1ATR（若突破过滤开启会被拒），但距现价 0.3ATR 满足常规过滤
+    close = hi5 - 0.2 * atr
+    # 默认已关闭时，不要求突破前5根极值
+    assert not getattr(C, "ENTRY_BREAKOUT_FILTER_ENABLED", True)
+    assert entry_filter.check(good, "buy", action="place_stop",
+                              entry=hi5 + 0.1 * atr, close=close) == (True, "")
+
+
+def test_entry_filter_rejects_prior_touch_rejection_at_entry():
+    base = {"atr": 1.0, "bull_count": 5, "bear_count": 5,
+            "ema_slope_atr": 1.0, "ema_dist_atr": 1.0, "ret3_atr": 0.1}
+    # 做多：前3根里有一根冲高到入场价 101.0 附近后收在 100.5（反向收回 0.5ATR）
+    touched_sell_side = dict(base,
+                             prior_highs=[100.2, 101.05, 100.8],
+                             prior_lows=[99.2, 100.1, 99.9],
+                             prior_closes=[99.8, 100.5, 100.4])
+    ok, why = entry_filter.check(touched_sell_side, "buy", action="place_stop",
+                                 entry=101.0, close=100.2)
+    assert not ok and "反向收回" in why and "阻力" in why
+    # 没有触位拒绝（前高离入场价远 / 触及后收在入场价上方）-> 通过
+    clean = dict(base,
+                 prior_highs=[100.2, 100.3, 100.4],
+                 prior_lows=[99.2, 99.3, 99.4],
+                 prior_closes=[99.8, 99.9, 100.0])
+    assert entry_filter.check(clean, "buy", action="place_stop",
+                              entry=101.0, close=100.2) == (True, "")
+    # 做空镜像：前低触及 99 后收在 99.5（反弹收回）-> 支撑有效，拒绝
+    touched_buy_side = dict(base, ema_slope_atr=-1.0, ema_dist_atr=-1.0,
+                            prior_highs=[100.2, 100.0, 99.8],
+                            prior_lows=[98.8, 98.95, 98.9],
+                            prior_closes=[99.1, 99.5, 99.3])
+    ok, why = entry_filter.check(touched_buy_side, "sell", action="place_stop",
+                                 entry=99.0, close=99.8)
+    assert not ok and "反向收回" in why and "支撑" in why

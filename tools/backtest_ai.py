@@ -91,6 +91,7 @@ def main(argv=None) -> int:
     ap.add_argument("--no-htf", action="store_true", help="关闭大周期趋势确认（A/B）")
     ap.add_argument("--no-symbol-atr", action="store_true", help="关闭按品种的止损/ATR 规则（A/B）")
     ap.add_argument("--no-small-tf-exit", action="store_true", help="关闭小周期时间止损（A/B）")
+    ap.add_argument("--no-breakout-filter", action="store_true", help="关闭突破前5根极值过滤（A/B）")
     ap.add_argument("--no-close-guard", action="store_true", help="关闭 close 防守限制（A/B）")
     ap.add_argument("--no-limit", action="store_true", help="禁止新的限价单 place_limit（只允许突破单）")
     ap.add_argument("--no-close", action="store_true", help="禁用 AI 主动平仓 close（只靠止盈/止损/移动止损/反向单出场）")
@@ -111,6 +112,7 @@ def main(argv=None) -> int:
     ap.add_argument("--trail-buffer", type=float, default=None, help="覆盖 C.TRAIL_BUFFER_R")
     ap.add_argument("--trail-step", type=float, default=None, help="覆盖 C.TRAIL_MIN_STEP_R")
     ap.add_argument("--pending-cancel-bars", type=int, default=None, help="覆盖 C.PENDING_CANCEL_BARS")
+    ap.add_argument("--breakout-min-prior-atr", type=float, default=None, help="覆盖 C.ENTRY_BREAKOUT_MIN_PRIOR_ATR")
     ap.add_argument("--small-tf-exit-bars", type=int, default=None, help="覆盖 C.SMALL_TF_EXIT_BARS")
     ap.add_argument("--small-tf-exit-min-r", type=float, default=None, help="覆盖 C.SMALL_TF_EXIT_MIN_R")
     ap.add_argument("--small-tf-hard-exit-bars", type=int, default=None, help="覆盖 C.SMALL_TF_HARD_EXIT_BARS")
@@ -125,6 +127,8 @@ def main(argv=None) -> int:
         C.SYMBOL_ATR_RULES_ENABLED = False
     if args.no_small_tf_exit:
         C.SMALL_TF_EXIT_ENABLED = False
+    if args.no_breakout_filter:
+        C.ENTRY_BREAKOUT_FILTER_ENABLED = False
     if args.no_close_guard:
         C.AI_CLOSE_MAX_ABS_R = 0.0
         C.AI_CLOSE_REQUIRE_REVERSAL = False
@@ -137,6 +141,7 @@ def main(argv=None) -> int:
                        ("ema_slope_min", "ENTRY_MIN_EMA_SLOPE_ATR"),
                        ("ema_dist_min", "ENTRY_MIN_EMA_DIST_ATR"),
                        ("stop_min_dist", "ENTRY_STOP_MIN_DIST_ATR"),
+                       ("breakout_min_prior_atr", "ENTRY_BREAKOUT_MIN_PRIOR_ATR"),
                        ("htf_min_score", "ENTRY_HTF_MIN_SCORE"),
                        ("max_chase", "ENTRY_MAX_CHASE_ATR"),
                        ("limit_max_ext", "ENTRY_LIMIT_MAX_EXT_ATR"),
@@ -166,6 +171,7 @@ def main(argv=None) -> int:
           f" 距EMA≥{C.ENTRY_MIN_EMA_DIST_ATR}ATR, 突破距收盘≥{C.ENTRY_STOP_MIN_DIST_ATR}ATR)"
           f"  大周期确认={'关' if not C.ENTRY_HTF_FILTER_ENABLED else f'≥{C.ENTRY_HTF_MIN_SCORE}/6({C.HIGH_TF_LABEL})'}"
           f"  品种止损ATR={'开' if getattr(C, 'SYMBOL_ATR_RULES_ENABLED', True) else '关'}"
+          f"  突破前5根极值={'关' if not getattr(C, 'ENTRY_BREAKOUT_FILTER_ENABLED', True) else f'≥{C.ENTRY_BREAKOUT_MIN_PRIOR_ATR:g}ATR'}"
           f"  追单上限={C.ENTRY_MAX_CHASE_ATR:g}ATR  震荡突破≥{C.ENTRY_RANGE_STOP_MIN_DIST_ATR:g}ATR"
           f"  限价单={'允许' if getattr(C, 'ENTRY_ALLOW_LIMIT', True) else '禁用'}"
           f"  close={'允许' if getattr(C, 'AI_CLOSE_ENABLED', True) else '禁用'}"
@@ -216,6 +222,7 @@ def main(argv=None) -> int:
             "entry_ema_slope_min": C.ENTRY_MIN_EMA_SLOPE_ATR,
             "entry_ema_dist_min": C.ENTRY_MIN_EMA_DIST_ATR,
             "entry_stop_min_dist": C.ENTRY_STOP_MIN_DIST_ATR,
+            "entry_breakout_min_prior_atr": C.ENTRY_BREAKOUT_MIN_PRIOR_ATR,
             "entry_htf_filter": bool(getattr(C, "ENTRY_HTF_FILTER_ENABLED", True)),
             "entry_htf_min": C.ENTRY_HTF_MIN_SCORE,
             "symbol_atr_rules": bool(getattr(C, "SYMBOL_ATR_RULES_ENABLED", True)),
@@ -276,6 +283,8 @@ def main(argv=None) -> int:
                 "entry_ema_slope_min": C.ENTRY_MIN_EMA_SLOPE_ATR,
                 "entry_ema_dist_min": C.ENTRY_MIN_EMA_DIST_ATR,
                 "entry_stop_min_dist": C.ENTRY_STOP_MIN_DIST_ATR,
+                "entry_breakout_min_prior_atr": C.ENTRY_BREAKOUT_MIN_PRIOR_ATR,
+            "entry_breakout_min_prior_atr": C.ENTRY_BREAKOUT_MIN_PRIOR_ATR,
                 "entry_htf_filter": bool(getattr(C, "ENTRY_HTF_FILTER_ENABLED", True)),
                 "entry_htf_min": C.ENTRY_HTF_MIN_SCORE,
                 "symbol_atr_rules": bool(getattr(C, "SYMBOL_ATR_RULES_ENABLED", True)),

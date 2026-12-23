@@ -61,9 +61,10 @@ def test_symbol_alias_normalization_and_rules():
 
 
 def test_entry_filter_symbol_stop_atr_bounds():
-    good = market_setup.evaluate(_trend_df())
+    df = _trend_df()
+    good = market_setup.evaluate(df)
     atr = good["atr"]
-    close = 3300.0
+    close = float(df["close"].iloc[-1])
     entry = close + 0.8 * atr
     # XAUUSD 允许 1.8~3.8 ATR：2.5 ATR 通过
     assert entry_filter.check(good, "buy", action="place_stop", entry=entry, close=close,

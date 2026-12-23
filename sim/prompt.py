@@ -443,6 +443,8 @@ TP1 平半仓后只能延伸 TP2。没有更远且合理的结构目标就 hold�
 5. {ENTRY_LIMIT_RULE}
 6. 突破单不要贴脸假突破：place_stop 入场价必须比当前收盘价顺势再远至少 {ENTRY_STOP_MIN_DIST_ATR} 个 ATR（做多 entry ≥ 收盘+{ENTRY_STOP_MIN_DIST_ATR}ATR，做空 entry ≤ 收盘−{ENTRY_STOP_MIN_DIST_ATR}ATR）；震荡区间内这个距离要求提高到至少 {ENTRY_RANGE_STOP_MIN_DIST_ATR} 个 ATR；最近 10 根区间宽度不足 {ENTRY_RANGE_MIN_WIDTH_ATR} 个 ATR 的窄区间/铁丝网禁止挂突破单（等区间扩张或回踩确认）。否则程序会拒绝；等价格真突破这个距离，或突破后回踩确认再挂。
 7. 止损与波动匹配：初始止损距离 |entry−sl| 必须落在【品种止损/ATR 参考】给出的该品种允许 ATR 范围内（不同品种范围不同，程序会按你的最终止损校验并拒绝超界单）。过窄容易被正常波动扫掉，过宽说明止损没有贴合结构；优先把止损放在结构位外侧并落在这个范围内。
+8. {BREAKOUT_RULE}
+9. {PRIOR_TOUCH_RULE}
 
 持仓管理（按市场环境动态处理：符合就扩大止盈，不符合就离场/收紧止损）：
 - 止盈越高越好：TP1/TP2 尽量放在更远的真实结构位（尤其趋势周期），不要为了容易触发而收近。TP1 平半仓后，只要趋势结构完好、动能强、价格顺势推进且接近或越过原 TP2，就继续用 modify 把 TP2 往下一个更远的结构目标延伸；回调或跌破 EMA20 期间不要乱拉远。
@@ -507,6 +509,22 @@ def decide_system() -> str:
                   if getattr(C, "AI_CLOSE_ENABLED", True) else
                   "本方案已禁用主动平仓 close（输出 close 会被程序拒绝）；"
                   "离场只能用止盈/止损/移动止损/反向平仓触发单或到时间自动出场。")
+    breakout_rule = (
+        f"顺势突破要真正突破前面几根K线：place_stop 做多入场价必须高于前 5 根K线最高价至少 "
+        f"{C.ENTRY_BREAKOUT_MIN_PRIOR_ATR:g} 个 ATR，做空入场价必须低于前 5 根K线最低价至少 "
+        f"{C.ENTRY_BREAKOUT_MIN_PRIOR_ATR:g} 个 ATR，否则程序会拒绝。回调还没结束、价格还在前高/前低之内"
+        f"不算有效突破；强趋势里如果只是小幅回调，等价格重新突破前高/前低后再顺势挂突破单。限价单不受此条限制。"
+        if getattr(C, "ENTRY_BREAKOUT_FILTER_ENABLED", True) else
+        "当前方案不启用“突破前5根极值”的硬性过滤（不会因为入场价没超过前高/前低而拒绝）；"
+        "但仍建议强趋势中优先等价格突破前高/前低或结构位再挂突破单，避免在回调未结束时追单。")
+    prior_touch_rule = (
+        f"入场前看前面 {C.ENTRY_PRIOR_TOUCH_BARS} 根 K 线有没有在同一位置被拒绝过：如果入场价在最近 "
+        f"{C.ENTRY_PRIOR_TOUCH_BARS} 根内曾被触及（高低点距入场价 ±{C.ENTRY_PRIOR_TOUCH_ATR:g} ATR 内），"
+        f"且触及当根收盘反向收回至少 {C.ENTRY_PRIOR_TOUCH_REJECT_ATR:g} ATR（做多：冲高触及后回落收低=阻力有效；"
+        f"做空：探底触及后反弹收高=支撑有效），程序会拒绝在这个位置重复挂单。遇到这种前面已触位拒绝的价位，"
+        f"换一个更干净的结构位，或等真正突破/跌破该位置后再挂。"
+        if getattr(C, "ENTRY_PRIOR_TOUCH_FILTER_ENABLED", True) else
+        "当前方案不启用“前面N根触位拒绝”过滤；仍建议避开最近反复冲高回落/探底回升的同一价位。")
     close_guard_note = (f"（注意：close 有硬性限制：仅当 |浮盈/浮亏|≤{C.AI_CLOSE_MAX_ABS_R:g}R 且最近 2 根连续反向 K 线时才被程序允许，否则会被拒绝；深度浮亏交给止损，明显浮盈交给移动止损/止盈。）"
                         if getattr(C, "AI_CLOSE_ENABLED", True) and getattr(C, "AI_CLOSE_REQUIRE_REVERSAL", True)
                         else (f"（注意：close 有硬性限制：仅当 |浮盈/浮亏|≤{C.AI_CLOSE_MAX_ABS_R:g}R 时才被程序允许，否则会被拒绝。）"
@@ -518,6 +536,8 @@ def decide_system() -> str:
             .replace("{ENTRY_MIN_EMA_SLOPE_ATR}", f"{C.ENTRY_MIN_EMA_SLOPE_ATR:g}")
             .replace("{ENTRY_MIN_EMA_DIST_ATR}", f"{C.ENTRY_MIN_EMA_DIST_ATR:g}")
             .replace("{ENTRY_STOP_MIN_DIST_ATR}", f"{C.ENTRY_STOP_MIN_DIST_ATR:g}")
+            .replace("{BREAKOUT_RULE}", breakout_rule)
+            .replace("{PRIOR_TOUCH_RULE}", prior_touch_rule)
             .replace("{ENTRY_MAX_CHASE_ATR}", f"{C.ENTRY_MAX_CHASE_ATR:g}")
             .replace("{ENTRY_RANGE_STOP_MIN_DIST_ATR}", f"{C.ENTRY_RANGE_STOP_MIN_DIST_ATR:g}")
             .replace("{ENTRY_RANGE_MIN_WIDTH_ATR}", f"{C.ENTRY_RANGE_MIN_WIDTH_ATR:g}")

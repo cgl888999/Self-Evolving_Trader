@@ -160,6 +160,11 @@ def evaluate(df: pd.DataFrame | None) -> dict:
         ret3 = close_now - float(close.iloc[-4]) if len(close) >= 4 else 0.0
         tail10 = slice(max(0, len(d) - 10), len(d))
         range10 = float(high.iloc[tail10].max()) - float(low.iloc[tail10].min())
+        prior5_high = prior5_low = None
+        if len(d) >= 6:
+            prior5 = slice(len(d) - 6, len(d) - 1)   # 不含当前决策K线的前 5 根
+            prior5_high = float(high.iloc[prior5].max())
+            prior5_low = float(low.iloc[prior5].min())
         out = {
             "atr": round(atr, 6),
             "ema_dist_atr": round((close_now - ema_now) / atr, 4),
@@ -168,6 +173,16 @@ def evaluate(df: pd.DataFrame | None) -> dict:
             "ret3_atr": round(ret3 / atr, 4),
             "range10_width_atr": round(range10 / atr, 4),
         }
+        if prior5_high is not None:
+            out["prior5_high"] = round(prior5_high, 6)
+            out["prior5_low"] = round(prior5_low, 6)
+        # 最近 50 根（不含当前决策K线）的高/低/收，供入场“前 N 根触位拒绝”过滤使用。
+        n_prior = min(50, len(d) - 1)
+        if n_prior > 0:
+            sl_prior = slice(len(d) - 1 - n_prior, len(d) - 1)
+            out["prior_highs"] = [round(float(x), 6) for x in high.iloc[sl_prior]]
+            out["prior_lows"] = [round(float(x), 6) for x in low.iloc[sl_prior]]
+            out["prior_closes"] = [round(float(x), 6) for x in close.iloc[sl_prior]]
         trend = _trend_conditions(close, high, low)
         if trend:
             out.update(trend)

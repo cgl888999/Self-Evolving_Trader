@@ -108,6 +108,56 @@ def check(setup: dict | None, side: str, *, action: str = "",
             return False, (f"震荡区间近10根宽度仅 {float(width):.2f} ATR < {min_width:g}"
                            f"（窄区间/铁丝网不挂突破单，等区间扩张或回踩确认）")
 
+    # 前 N 根触位拒绝：入场价之前被触及过、且触及后反向收回 -> 阻力/支撑已验证有效，避免在同一位置重复挂单。
+    if (entry is not None and getattr(C, "ENTRY_PRIOR_TOUCH_FILTER_ENABLED", True)):
+        atr = setup.get("atr")
+        highs = setup.get("prior_highs") or []
+        lows = setup.get("prior_lows") or []
+        closes = setup.get("prior_closes") or []
+        bars = int(getattr(C, "ENTRY_PRIOR_TOUCH_BARS", 30) or 0)
+        touch_atr = float(getattr(C, "ENTRY_PRIOR_TOUCH_ATR", 0.1) or 0.0)
+        reject_atr = float(getattr(C, "ENTRY_PRIOR_TOUCH_REJECT_ATR", 0.2) or 0.0)
+        if atr and bars > 0 and touch_atr > 0 and len(highs) == len(lows) == len(closes) >= 1:
+            import math as _math
+            h = highs[-bars:]
+            l = lows[-bars:]
+            c = closes[-bars:]
+            tol = touch_atr * float(atr)
+            rej = reject_atr * float(atr)
+            e = float(entry)
+            hit = 0
+            for hi, lo, cl in zip(h, l, c):
+                if not all(_math.isfinite(float(x)) for x in (hi, lo, cl)):
+                    continue
+                if side == "buy":
+                    if abs(float(hi) - e) <= tol and float(cl) <= e - rej:
+                        hit += 1
+                else:
+                    if abs(float(lo) - e) <= tol and float(cl) >= e + rej:
+                        hit += 1
+            if hit:
+                area = "阻力（冲高触及后回落收低）" if side == "buy" else "支撑（探底触及后反弹收高）"
+                return False, (f"入场价在前 {min(bars, len(h))} 根 K 线内曾被触及 {hit} 次并反向收回，"
+                               f"{area}已验证有效；避免在同一位置重复冲击，等真正突破/跌破或换入场位再挂")
+
+    # 顺势突破必须真正突破前 5 根 K 线极值：做多突破前高、做空跌破前低，才算“回调结束后的突破”。
+    if (act == "place_stop" and entry is not None
+            and getattr(C, "ENTRY_BREAKOUT_FILTER_ENABLED", True)):
+        atr = setup.get("atr")
+        hi5, lo5 = setup.get("prior5_high"), setup.get("prior5_low")
+        if atr and hi5 is not None and lo5 is not None:
+            min_prior = float(getattr(C, "ENTRY_BREAKOUT_MIN_PRIOR_ATR", 0.5) or 0.0)
+            if min_prior > 0:
+                if side == "buy":
+                    margin = (float(entry) - float(hi5)) / float(atr)
+                    edge = "前5根高点"
+                else:
+                    margin = (float(lo5) - float(entry)) / float(atr)
+                    edge = "前5根低点"
+                if margin < min_prior - 1e-9:
+                    return False, (f"突破单入场价距{edge}仅 {margin:+.2f} ATR < {min_prior:g}"
+                                   f"（还没真正突破前面几根K线/回调未结束，等突破前高/前低再挂）")
+
     if act == "place_stop" and entry is not None and close is not None:
         atr = setup.get("atr")
         min_entry = float(getattr(C, "ENTRY_STOP_MIN_DIST_ATR", 0.3) or 0.0)
