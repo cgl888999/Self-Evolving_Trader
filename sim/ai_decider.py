@@ -470,7 +470,8 @@ class AIDecider:
                 h1_setup = market_setup.evaluate(h1_df)
         except Exception:
             h1_setup = None
-        snapshot_text = market_setup.describe(self._setup_snapshot, h1_setup)
+        snapshot_text = market_setup.describe(self._setup_snapshot, h1_setup,
+                                              htf_label=C.HIGH_TF_LABEL)
         dec_kw = {"min_tp1_pts": min_tp1_pts, "atr": atr, "extra": extra_text}
         if "include_flow" in inspect.signature(P.build_decide_prompt).parameters:
             dec_kw["include_flow"] = inc_flow

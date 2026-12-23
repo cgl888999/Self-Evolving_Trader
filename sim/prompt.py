@@ -430,22 +430,22 @@ CVD 背离自主判断参考（仅当下方 K 线提供 净量/cvd 时结合价�
 
 注意：持仓时可以用 close 按当前收盘价主动平仓（实盘按市价平掉真实持仓），也可以挂反向平仓触发单、移动止损、止盈/止损或到时间自动出场。
 持仓期间若给出反向挂单（如持多单时下空单 place_stop/place_limit，或持空单时下多单），系统会自动将其转为当前持仓的反向平仓触发单：价格触及该挂单价即直接平仓结束本局，不会反手开新仓；也可以 cancel 撤掉该平仓挂单。
-空仓开仓挂单（place_stop / place_limit）超过 {PENDING_CANCEL_BARS} 根已收盘 K 线仍未触发，程序会自动撤单；信号提前失效时你也可以主动 cancel。
+空仓开仓挂单（place_stop / place_limit）超过 {PENDING_CANCEL_BARS} 根已收盘 K 线仍未触发，程序会自动撤单；信号提前失效时你也可以主动 cancel。同一局最多允许提交 {PENDING_MAX_PLACEMENTS} 次空仓开仓挂单；挂单被撤单或超时后 {PENDING_CANCEL_COOLDOWN_BARS} 根 K 线内不得再挂同方向新单（程序硬性拦截）。不要反复挂撤试探，确定结构信号后再挂。
 成交后止损可以按行情通过 modify 向盈利方向移动（多单往上移、空单往下移），用来保本或锁定利润；只能收紧风险，不能放宽，也不能移到现价另一侧。移动止损要跟着浮盈慢慢来（程序会校验：浮盈不足 {TRAIL_START_PROFIT_R}R 不允许移动；新止损至少给现价留 {TRAIL_BUFFER_R}R 回撤缓冲；每次至少上移 {TRAIL_MIN_STEP_R}R），不能满足的 modify 会被程序拒绝。TP1 触发平半仓时，程序会自动把剩余半仓的止损移到入场价（若你已把止损移到更有利的位置则保留更有利的那个）。
 多单新目标必须高于该目标当前价，空单必须低于该目标当前价；TP1 不得比 TP2 更远。
 TP1 平半仓后只能延伸 TP2。没有更远且合理的结构目标就 hold，禁止拉近止盈。
 
 【开仓前必须通过的入场过滤（程序硬性拦截：不满足时挂单会被直接拒绝，不要硬挂）】
-1. 趋势条件：按【客观指标】里的六项趋势条件（三均线依次排列、布林中轨斜率、价格在中轨同侧、近5根方向一致、布林带宽扩张、高低结构）判断，做多/做空必须本方满足至少 {ENTRY_TREND_MIN_SCORE}/6；大周期趋势相反时不做逆势单。
+1. 趋势条件：按【客观指标】里的六项趋势条件（三均线依次排列、布林中轨斜率、价格在中轨同侧、近5根方向一致、布林带宽扩张、高低结构）判断，做多/做空必须本方满足至少 {ENTRY_TREND_MIN_SCORE}/6；大周期（程序按主周期自动对应的上一级周期计算，主周期不同时大周期也会变，具体见【客观指标】里的大周期标签）的趋势条件也必须本方满足至少 {ENTRY_HTF_MIN_SCORE}/6；大周期趋势相反/不确认时不做逆势单（大周期数据不足时不拦）。
 2. EMA20 斜率：交易方向上 EMA20 最近5根斜率至少 {ENTRY_MIN_EMA_SLOPE_ATR} 个 ATR（均线走平或反向不做）。
 3. 价格位置：收盘必须在 EMA20 顺势一侧、且距离至少 {ENTRY_MIN_EMA_DIST_ATR} 个 ATR（贴着均线或缠绕区不做）。
-4. 不追已经走完的行情：最近 3 根已沿交易方向走超过 1 个 ATR，或价格已在近 20 根区间 85% 以外的极端位置时，不追突破，等回踩/整理后的二次突破再挂。
+4. 不追已经走完的行情：最近 3 根已沿交易方向走 ≥{ENTRY_MAX_CHASE_ATR} 个 ATR 时，程序会直接拦截所有新开仓（place_stop/place_limit 都不行），必须等回踩或整理后再启动；价格已在近 20 根区间 85% 以外时，只有在先回踩/整理（最近 3 根不是继续沿交易方向拉升）后再启动的二次突破才可做，不追连续拉升/连续下跌。
 5. {ENTRY_LIMIT_RULE}
-6. 突破单不要贴脸假突破：place_stop 入场价必须比当前收盘价顺势再远至少 {ENTRY_STOP_MIN_DIST_ATR} 个 ATR（做多 entry ≥ 收盘+{ENTRY_STOP_MIN_DIST_ATR}ATR，做空 entry ≤ 收盘−{ENTRY_STOP_MIN_DIST_ATR}ATR），否则程序会拒绝；等价格真突破这个距离，或突破后回踩确认再挂。
+6. 突破单不要贴脸假突破：place_stop 入场价必须比当前收盘价顺势再远至少 {ENTRY_STOP_MIN_DIST_ATR} 个 ATR（做多 entry ≥ 收盘+{ENTRY_STOP_MIN_DIST_ATR}ATR，做空 entry ≤ 收盘−{ENTRY_STOP_MIN_DIST_ATR}ATR）；震荡区间内这个距离要求提高到至少 {ENTRY_RANGE_STOP_MIN_DIST_ATR} 个 ATR；最近 10 根区间宽度不足 {ENTRY_RANGE_MIN_WIDTH_ATR} 个 ATR 的窄区间/铁丝网禁止挂突破单（等区间扩张或回踩确认）。否则程序会拒绝；等价格真突破这个距离，或突破后回踩确认再挂。
 
 持仓管理（按市场环境动态处理：符合就扩大止盈，不符合就离场/收紧止损）：
 - 止盈越高越好：TP1/TP2 尽量放在更远的真实结构位（尤其趋势周期），不要为了容易触发而收近。TP1 平半仓后，只要趋势结构完好、动能强、价格顺势推进且接近或越过原 TP2，就继续用 modify 把 TP2 往下一个更远的结构目标延伸；回调或跌破 EMA20 期间不要乱拉远。
-- 不符合市场环境时主动离场：出现趋势结构破坏/大周期方向反转（关键高低点失守、通道或均线结构反转、连续反向趋势棒、跌破关键支撑/突破关键阻力）且持仓依据不再成立时，用 close 按当前收盘价主动平仓；也可以用 modify 把止损上移/下移保护到更有利的位置，或用反向平仓触发单防守离场。
+- 不符合市场环境时主动离场：出现趋势结构破坏/大周期方向反转（关键高低点失守、通道或均线结构反转、连续反向趋势棒、跌破关键支撑/突破关键阻力）且持仓依据不再成立时，用 close 按当前收盘价主动平仓；也可以用 modify 把止损上移/下移保护到更有利的位置，或用反向平仓触发单防守离场。{CLOSE_GUARD_NOTE}
 - 移动止损（盈利后慢慢上移，不要过早/过频把赢单砍成小赚）：
   * 只有浮盈达到 {TRAIL_START_PROFIT_R}R 后才移动止损：浮盈 {TRAIL_START_PROFIT_R}R 时可把止损移到入场价保本；
   * 之后随浮盈扩大慢慢锁利，始终给现价留至少 {TRAIL_BUFFER_R}R 的回撤缓冲：浮盈 1.0R 时新止损最多锁 0.5R、浮盈 1.5R 时最多锁 1.0R（多单新止损 ≤ 入场价 + (浮盈−{TRAIL_BUFFER_R}R)，空单方向相反）；
@@ -495,28 +495,39 @@ modify 时 entry 必须填 0；要移动止损就填新的 sl，要延伸止盈�
 def decide_system() -> str:
     """逐根决策的 system（seed + 规则），周期/参数替换后逐字稳定，可作缓存前缀。"""
     base, high = C.BASE_TF_LABEL, C.HIGH_TF_LABEL
-    limit_rule = ("限价单 place_limit 只在震荡区间边缘、出现明确拒绝 K 线（长影/吞没）并按结构放止损时才允许；"
-                  "趋势周期优先突破确认 place_stop；没有清晰信号就 hold。"
+    limit_rule = (f"限价单 place_limit 只在震荡区间边缘、出现明确拒绝 K 线（长影/吞没）并按结构放止损时才允许；"
+                  f"趋势周期优先突破确认 place_stop；没有清晰信号就 hold。"
+                  f"收盘距 EMA20 已达 {C.ENTRY_LIMIT_MAX_EXT_ATR:g} ATR 或最近3根已沿交易方向走 ≥{C.ENTRY_MAX_CHASE_ATR:g} ATR 时禁止 place_limit（程序会拒绝）：急涨急跌后不要挂反向限价单接飞刀，等回踩/重新突破确认。"
                   if getattr(C, "ENTRY_ALLOW_LIMIT", True) else
                   "本方案禁止新的限价单 place_limit（程序会直接拒绝）：空仓开新仓只能用 place_stop 突破单；"
                   "没有清晰信号就 hold。")
-    close_rule = ("仅持仓时可用：按当前 K 线收盘价主动平仓（实盘按市价平掉真实持仓），"
-                  "用于市场环境/结构已经不符合持仓依据时立即离场；平仓后本局结束，不反手开新仓。"
+    close_rule = (f"仅持仓时可用：当持仓浮盈/浮亏不超过 {C.AI_CLOSE_MAX_ABS_R:g}R、且最近 2 根连续反向 K 线（做多连续收阴/做空连续收阳）、市场结构已不符合持仓依据时，按当前收盘价主动平仓防守（实盘按市价平掉真实持仓）；浮亏超过限制交给止损/移动止损，浮盈超过限制交给移动止损/止盈；不满足会被程序拒绝。平仓后本局结束，不反手开新仓。"
                   if getattr(C, "AI_CLOSE_ENABLED", True) else
                   "本方案已禁用主动平仓 close（输出 close 会被程序拒绝）；"
                   "离场只能用止盈/止损/移动止损/反向平仓触发单或到时间自动出场。")
+    close_guard_note = (f"（注意：close 有硬性限制：仅当 |浮盈/浮亏|≤{C.AI_CLOSE_MAX_ABS_R:g}R 且最近 2 根连续反向 K 线时才被程序允许，否则会被拒绝；深度浮亏交给止损，明显浮盈交给移动止损/止盈。）"
+                        if getattr(C, "AI_CLOSE_ENABLED", True) and getattr(C, "AI_CLOSE_REQUIRE_REVERSAL", True)
+                        else (f"（注意：close 有硬性限制：仅当 |浮盈/浮亏|≤{C.AI_CLOSE_MAX_ABS_R:g}R 时才被程序允许，否则会被拒绝。）"
+                              if getattr(C, "AI_CLOSE_ENABLED", True) and float(getattr(C, "AI_CLOSE_MAX_ABS_R", 0.3) or 0) > 0 else ""))
     text = (DECIDE_SYSTEM
             .replace("{MIN_TP1_ATR}", f"{C.MIN_TP1_ATR:g}")
             .replace("{ENTRY_TREND_MIN_SCORE}", f"{C.ENTRY_TREND_MIN_SCORE:g}")
+            .replace("{ENTRY_HTF_MIN_SCORE}", f"{C.ENTRY_HTF_MIN_SCORE:g}")
             .replace("{ENTRY_MIN_EMA_SLOPE_ATR}", f"{C.ENTRY_MIN_EMA_SLOPE_ATR:g}")
             .replace("{ENTRY_MIN_EMA_DIST_ATR}", f"{C.ENTRY_MIN_EMA_DIST_ATR:g}")
             .replace("{ENTRY_STOP_MIN_DIST_ATR}", f"{C.ENTRY_STOP_MIN_DIST_ATR:g}")
+            .replace("{ENTRY_MAX_CHASE_ATR}", f"{C.ENTRY_MAX_CHASE_ATR:g}")
+            .replace("{ENTRY_RANGE_STOP_MIN_DIST_ATR}", f"{C.ENTRY_RANGE_STOP_MIN_DIST_ATR:g}")
+            .replace("{ENTRY_RANGE_MIN_WIDTH_ATR}", f"{C.ENTRY_RANGE_MIN_WIDTH_ATR:g}")
             .replace("{ENTRY_LIMIT_RULE}", limit_rule)
             .replace("{CLOSE_ACTION_RULE}", close_rule)
+            .replace("{CLOSE_GUARD_NOTE}", close_guard_note)
             .replace("{TRAIL_START_PROFIT_R}", f"{C.TRAIL_START_PROFIT_R:g}")
             .replace("{TRAIL_BUFFER_R}", f"{C.TRAIL_BUFFER_R:g}")
             .replace("{TRAIL_MIN_STEP_R}", f"{C.TRAIL_MIN_STEP_R:g}")
-            .replace("{PENDING_CANCEL_BARS}", f"{C.PENDING_CANCEL_BARS:g}"))
+            .replace("{PENDING_CANCEL_BARS}", f"{C.PENDING_CANCEL_BARS:g}")
+            .replace("{PENDING_MAX_PLACEMENTS}", f"{C.PENDING_MAX_PLACEMENTS:g}")
+            .replace("{PENDING_CANCEL_COOLDOWN_BARS}", f"{C.PENDING_CANCEL_COOLDOWN_BARS:g}"))
     if not getattr(C, "AI_CLOSE_ENABLED", True):
         text = (text
                 .replace("注意：持仓时可以用 close 按当前收盘价主动平仓（实盘按市价平掉真实持仓），"

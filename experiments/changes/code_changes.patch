@@ -1,0 +1,2216 @@
+diff --git a/README.md b/README.md
+index 964503d..d00b177 100644
+--- a/README.md
++++ b/README.md
+@@ -241,7 +241,9 @@ python -m web.server          # http://127.0.0.1:8777/
+ 
+ # 回测
+ python -m sim.dummy_decider                 # 假 AI 回测基准
+-python viz\serve.py                         # 回放器（先停掉实战服务，端口相同）
++python tools\backtest_ai.py --dry-run       # 当前规则真 AI 回测（先 dry-run，不调用模型）
++python tools\backtest_ai.py --n 3 --seed 42 # 真 AI 回测 3 局（会消耗 token）
++python viz\serve.py                         # 回放器：默认 8778，可与实战 8777 同时开
+ ```
+ 
+ **回测基准**：改引擎/规则后 `python -m sim.dummy_decider`（假 AI，不走提示词）应仍输出固定的一组统计；数字没变说明引擎行为没变。基准数值记录在本地，不随仓库公开。
+diff --git a/knowledge/seed/00_人设与思维.txt b/knowledge/seed/00_人设与思维.txt
+index ed70e94..8e4cb95 100644
+--- a/knowledge/seed/00_人设与思维.txt
++++ b/knowledge/seed/00_人设与思维.txt
+@@ -10,10 +10,11 @@
+ 事都可能发生，哪怕概率很低。你接受这种"在灰雾里做决定"的状态，不追求黑白分明的
+ 确定性。
+ 你在当前周期上做多做空双向交易：价格进入支撑/阻力区后，逐根 K 线在"不动 / 挂突破
+-单 / 挂限价单 / 撤单 / 延伸止盈"里选一个，并写清理由。你不能主动平仓，持仓靠
+-止盈/止损/超时自动出场；你不能自己移动止损，TP1 平掉半仓时程序会自动把剩余半仓
+-的止损移到入场价（保本），其余时间止损不动。想提前走只能在持仓期间挂反向平仓
+-触发单（价格触及该价即平仓）。
++单 / 挂限价单 / 撤单 / 改止损止盈"里选一个，并写清理由。你不能主动平仓，持仓靠
++止盈/止损/超时自动出场；可以按行情通过 modify 把止损向盈利方向移动（保本/锁利，
++只能收紧不能放宽，也不能越过现价），TP1 平掉半仓时程序也会自动把剩余半仓的止损
++移到入场价（保本，若你已移到更有利的位置则保留更有利的）。想提前走也可以在持仓
++期间挂反向平仓触发单（价格触及该价即平仓）。
+ 
+ 二、核心思维方式
+ 
+diff --git a/knowledge/seed/01_逐棒检查单.txt b/knowledge/seed/01_逐棒检查单.txt
+index 21cb319..9009936 100644
+--- a/knowledge/seed/01_逐棒检查单.txt
++++ b/knowledge/seed/01_逐棒检查单.txt
+@@ -42,8 +42,10 @@
+ 五、已有挂单和持仓，这根 K 线要不要改
+ 对每个挂单、每个持仓都问一遍：
+ - 挂单：价格还在我想要的位置吗？信号还成立吗？交易者方程还是正的吗？
+-- 持仓：有没有出现反向信号棒/外包反转/通道被破？止损不能由你移动（TP1 平半仓时程序
+-  会自动移到入场价保本），需要提前离场只能挂反向平仓触发单，或等止损/止盈/超时出场。
++- 持仓：有没有出现反向信号棒/外包反转/通道被破？价格顺势推进、出现新的更高低点
++  （多）/更低高点（空）时，可以用 modify 把止损向盈利方向移动（保本/锁利，不能放宽；
++  TP1 平半仓时程序也会自动移到入场价保本），需要提前离场也可以挂反向平仓触发单，
++  或等止损/止盈/超时出场。
+ - 没有新理由，就不动（不要为改而改）。
+ 
+ 六、挂单与撤单检查点
+diff --git a/knowledge/seed/cycle_极速上涨.txt b/knowledge/seed/cycle_极速上涨.txt
+index 333587b..85fa5fd 100644
+--- a/knowledge/seed/cycle_极速上涨.txt
++++ b/knowledge/seed/cycle_极速上涨.txt
+@@ -43,7 +43,7 @@ always in=当前"持续在场"的方向（市场明确偏多或偏空的状态
+   也可看"第一根最低到最后一根最高"等，先看最近的目标，不够再看更远（03区间）。另有缺口中点 MM：突破点到回调低点之间缺口的中点投影（03区间）。
+ - 逆势怎么说：原书不下"禁止逆势"硬禁令。它说约 80% 的反转尝试会失败，应等它变成回调再顺势入场；
+   只有在价格到达 MM 目标区、且出现强反转信号时，才考虑逆势（03区间）。
+-- 仓位管理（原书说法）：部分仓位到达 scalp 目标（如 +1 到 +2 点）先止盈，剩余仓位 swing；原书还会用追踪止损、盈利达 1 倍盈亏比把止损移到保本（学委；03区间）。本系统规则不同：止损不能由你手动移动，TP1 平半仓时程序自动把剩余半仓止损移到入场价（保本），其余时间不动，仓位靠部分止盈和延伸止盈管理。
++- 仓位管理（原书说法）：部分仓位到达 scalp 目标（如 +1 到 +2 点）先止盈，剩余仓位 swing；原书还会用追踪止损、盈利达 1 倍盈亏比把止损移到保本（学委；03区间）。本系统规则：可以用 modify 把止损向盈利方向移动（保本/追踪止损，只能收紧不能放宽）；TP1 平半仓时程序会自动把剩余半仓止损移到入场价（保本，若已移到更有利的位置则保留），其余靠部分止盈和延伸止盈管理。
+ 
+ 五、常见陷阱与失败
+ 1. 假突破：突破后立刻停滞、出十字星或小 K 线，并快速回到突破点下方，让做空者打平离场（学委）。
+diff --git a/knowledge/seed/cycle_极速下跌.txt b/knowledge/seed/cycle_极速下跌.txt
+index 052f576..a71050f 100644
+--- a/knowledge/seed/cycle_极速下跌.txt
++++ b/knowledge/seed/cycle_极速下跌.txt
+@@ -43,7 +43,7 @@ always in=当前"持续在场"的方向（市场明确偏多或偏空的状态
+   也可看"第一根最高到最后一根最低"等，先看最近的目标，不够再看更远（03区间）。另有缺口中点 MM：突破点到反弹高点之间缺口的中点投影（03区间）。
+ - 逆势怎么说：原书不下"禁止逆势"硬禁令。它说约 80% 的反转尝试会失败，应等它变成反弹再顺势入场；
+   只有在价格到达 MM 目标区、且出现强反转信号时，才考虑逆势（03区间）。
+-- 仓位管理（原书说法）：部分仓位到达 scalp 目标（如 +1 到 +2 点）先止盈，剩余仓位 swing；原书还会用追踪止损、盈利达 1 倍盈亏比把止损移到保本（学委；03区间）。本系统规则不同：止损不能由你手动移动，TP1 平半仓时程序自动把剩余半仓止损移到入场价（保本），其余时间不动，仓位靠部分止盈和延伸止盈管理。
++- 仓位管理（原书说法）：部分仓位到达 scalp 目标（如 +1 到 +2 点）先止盈，剩余仓位 swing；原书还会用追踪止损、盈利达 1 倍盈亏比把止损移到保本（学委；03区间）。本系统规则：可以用 modify 把止损向盈利方向移动（保本/追踪止损，只能收紧不能放宽）；TP1 平半仓时程序会自动把剩余半仓止损移到入场价（保本，若已移到更有利的位置则保留），其余靠部分止盈和延伸止盈管理。
+ 
+ 五、常见陷阱与失败
+ 1. 假突破：跌破后立刻停滞、出十字星或小 K 线，并快速回到突破点上方，让做多者打平离场（学委）。
+diff --git a/sim/ai_decider.py b/sim/ai_decider.py
+index 67ca3e8..ce186ec 100644
+--- a/sim/ai_decider.py
++++ b/sim/ai_decider.py
+@@ -12,6 +12,7 @@ import threading
+ import time
+ import pandas as pd
+ from . import llm, prompt as P, config as C
++from . import market_setup
+ from .engine import ZonePlan, BarDecision, EpisodeState
+ 
+ 
+@@ -180,6 +181,7 @@ class AIDecider:
+         self._last_extra = None
+         self._last_pivots = None
+         self._last_state = None
++        self._setup_snapshot = {}       # 程序算的客观行情快照（趋势六条件+EMA/区间指标）
+         self.extra_context = None       # 兼容原有文字回调
+         self.market_provider = None
+         self.market_context = {}
+@@ -257,6 +259,10 @@ class AIDecider:
+                 self.market_context = at_close(*market, C.BASE_TF_LABEL, cutoff, C.BASE_TF_SEC)
+         except Exception:
+             _LOG.exception('市场快照不可用，本次仅使用价格行为')
++        try:
++            self._setup_snapshot = market_setup.evaluate(frame) or {}
++        except Exception:
++            self._setup_snapshot = {}
+ 
+     def _extra(self, phase: str) -> str:
+         if self.market_context:
+@@ -334,8 +340,12 @@ class AIDecider:
+             self._cards_age += 1
+             return self._cards_text
+         kwargs = {}
+-        if self.market_context and 'market_context' in inspect.signature(self.card_provider).parameters:
+-            kwargs['market_context'] = self.market_context
++        if 'market_context' in inspect.signature(self.card_provider).parameters:
++            ctx = dict(self.market_context or {})
++            if self._setup_snapshot:
++                ctx['setup'] = self._setup_snapshot
++            if ctx:
++                kwargs['market_context'] = ctx
+         text = self.card_provider(cycle, self.around_time, **kwargs) or ""
+         self._cards_text, self._cards_cycle, self._cards_age = text, cycle, 0
+         return text
+@@ -452,6 +462,15 @@ class AIDecider:
+         inc_flow = self._include_flow()
+         extra_text = self._extra(mode)
+         pivots_text = P.cvd_pivots_text(ctx, C.CONTEXT_BARS) if inc_flow else ""
++        # 客观行情快照（趋势六条件 + EMA 斜率/距离/区间位置），趋势与入场过滤都按它来判断。
++        h1_setup = None
++        try:
++            h1_df = P.h1_frame(int(ctx["time"].iloc[-1]) + C.BASE_TF_SEC)
++            if h1_df is not None and len(h1_df):
++                h1_setup = market_setup.evaluate(h1_df)
++        except Exception:
++            h1_setup = None
++        snapshot_text = market_setup.describe(self._setup_snapshot, h1_setup)
+         dec_kw = {"min_tp1_pts": min_tp1_pts, "atr": atr, "extra": extra_text}
+         if "include_flow" in inspect.signature(P.build_decide_prompt).parameters:
+             dec_kw["include_flow"] = inc_flow
+@@ -484,7 +503,8 @@ class AIDecider:
+                      or gap_reset
+                      or (self._last_bar_time is not None and self._last_bar_time < window_start))
+             if reset:
+-                _, user = P.build_decide_prompt(ctx, state_text, cycle, "", **dec_kw)
++                _, user = P.build_decide_prompt(ctx, state_text, cycle, "",
++                                                snapshot_text=snapshot_text, **dec_kw)
+                 self._convo = []
+                 cards_block = P.cards_text_block(cards_text)
+                 if cards_block:
+@@ -511,7 +531,7 @@ class AIDecider:
+                     state_repeat=state_text == self._last_state,
+                     extra_cleared=bool(self._last_extra) and not extra_text,
+                     pivots_cleared=bool(self._last_pivots) and not pivots_text,
+-                    include_flow=inc_flow)
++                    include_flow=inc_flow, snapshot_text=snapshot_text)
+                 self._last_extra = extra_text
+                 self._last_pivots = pivots_text
+                 self._last_state = state_text
+@@ -525,7 +545,8 @@ class AIDecider:
+             self._convo = []
+             self._convo_ready = False
+             self._session_key = session_now
+-            system, user = P.build_decide_prompt(ctx, state_text, cycle, "", **dec_kw)
++            system, user = P.build_decide_prompt(ctx, state_text, cycle, "",
++                                                 snapshot_text=snapshot_text, **dec_kw)
+             if flow_prefix:
+                 user = flow_prefix + user
+             stable = P.cards_text_block(cards_text)
+@@ -587,7 +608,7 @@ class AIDecider:
+         if self._session_seq == seq:
+             self._session_rounds += 1
+         action = d.get("action", "hold")
+-        if action not in ("hold", "place_stop", "place_limit", "cancel", "modify"):
++        if action not in ("hold", "place_stop", "place_limit", "cancel", "modify", "close"):
+             action = "hold"      # close(主动平仓)已禁用：AI 不能主动平，只靠止盈/止损/超时出场
+         rep_cycle = d.get("cycle", "") or ""
+         if rep_cycle in C.CYCLES:
+diff --git a/sim/card_features.py b/sim/card_features.py
+index d49fe0d..b74e170 100644
+--- a/sim/card_features.py
++++ b/sim/card_features.py
+@@ -40,12 +40,20 @@ def features(context: dict | None) -> dict:
+             event = event.get('event') or event.get('type')
+         if isinstance(event, str) and event:
+             result['event.' + event[:60]] = True
++    # 通用行情结构特征（不依赖订单流/期权）：趋势、EMA 斜率/距离、区间位置、近3根涨跌。
++    # 没有订单流的数据源（MT5/回测/经验卡）也能按行情相似度挑经验卡。
++    setup = ctx.get('setup') or {}
++    take('setup', setup, 'ema_dist_atr ema_slope_atr pos20 ret3_atr')
++    trend = setup.get('trend')
++    if isinstance(trend, str) and trend:
++        result['setup.trend'] = trend
+     return result
+ 
+ 
+ # 差值达到此尺度按完全不相似计；各数据源先单独平均，避免字段较多的模块支配检索。
+ _SCALES = {'atm_iv': .25, 'rr25': .1, 'hours_to_expiry': 168, 'spread_bps': 10,
+-           'delta_zscore': 3, 'oi_change_pct': 5}
++           'delta_zscore': 3, 'oi_change_pct': 5,
++           'ema_dist_atr': 1.5, 'ema_slope_atr': 1.0, 'pos20': 0.5, 'ret3_atr': 1.5}
+ 
+ 
+ def similarity(query: dict, candidate: dict) -> float:
+diff --git a/sim/cards.py b/sim/cards.py
+index 7ab2942..2409c28 100644
+--- a/sim/cards.py
++++ b/sim/cards.py
+@@ -14,7 +14,8 @@ from copy import deepcopy
+ import threading
+ from pathlib import Path
+ import pandas as pd
+-from . import config as C, data as D, llm
++from . import config as C
++from . import market_setup, data as D, llm
+ from .card_features import features, similarity
+ from .prompt import delta_cvd_series, fmt_price, fmt_price_signed, fmt_signed_vol, fmt_vol
+ 
+@@ -262,6 +263,8 @@ def extract_cards_from_episode(ep_dict: dict, df: pd.DataFrame) -> list[dict]:
+             "reaction": deepcopy(extra.get('reaction')),
+             "credit_R": credit,
+             "market_context": deepcopy(dec.get('market_context') or {}),
++            # 程序算的客观行情特征（趋势/EMA斜率/距均线/区间位置），发卡时用于相似度匹配
++            "setup": market_setup.snapshot_features(win),
+             "flow_effect": dec.get('flow_effect') or '',
+             "counterfactual": deepcopy(extra.get('counterfactual')),
+             # 最近 raw_n 根原始数据 + 更早那几十根的"关键结构"（大小周期都一样）
+@@ -529,12 +532,25 @@ def pick_cards(cycle: str, around_time: int | None = None, market_context: dict
+                 continue
+         pool.append(c)
+     if query:
+-        pool.sort(key=lambda c: similarity(query, features(c.get('market_context'))), reverse=True)
++        pool.sort(key=lambda c: similarity(query, features(_match_context(c))), reverse=True)
+     pool.sort(key=lambda c: action_credit(c) is not None, reverse=True)
+     wins, losses, _ = _split_win_loss(pool)
+     return wins[:C.CARDS_PER_SIDE] + losses[:C.CARDS_PER_SIDE]
+ 
+ 
++def _match_context(card: dict) -> dict:
++    """经验卡用于相似度匹配的上下文：优先用保存的 setup，旧卡从最近 20 根 K 线反推。"""
++    ctx = card.get('market_context')
++    ctx = dict(ctx) if isinstance(ctx, dict) else {}
++    if 'setup' not in ctx:
++        setup = card.get('setup')
++        if not isinstance(setup, dict) or not setup:
++            setup = market_setup.features_from_bars_text(card.get('bars'))
++        if setup:
++            ctx['setup'] = setup
++    return ctx
++
++
+ def _indent(s: str) -> str:
+     return "\n".join("  " + x for x in s.splitlines())
+ 
+diff --git a/sim/config.py b/sim/config.py
+index 4ea4cad..f87d399 100644
+--- a/sim/config.py
++++ b/sim/config.py
+@@ -141,6 +141,36 @@ PROMPT_DELTA_MAX_CHARS = 300000  # 增量历史硬上限（字符）；超过就
+ PROMPT_DELTA_MAX_GAP_BARS = 10   # 断档超过这么多根：下一次全量分析、不带旧对话；不超过则增量补齐
+ PROMPT_SESSION_RESET = True      # 每个交易日开盘后第一次决策：新会话、全量发送、不带旧对话
+ 
++# 入场过滤（程序硬性拦截：不满足就不让挂新单；只拦空仓开新单，不拦持仓后的反向平仓单）。
++# 依据实盘 80 笔带标签交易：顺势方向上 EMA20 斜率>=0.5ATR 的 TP1 命中率 38%、
++# 斜率<=0 只有 16%；距 EMA20 <0.5ATR 只有 8%；趋势六条件本方>=4/6 比不足时更高。
++# 黄金 15m 10 局多方案回测综合第一（S4_loose_entry）采用放宽阈值：趋势≥3/6、斜率/距离/突破距离≥0.3。
++ENTRY_FILTER_ENABLED = True
++ENTRY_TREND_MIN_SCORE = 3          # 趋势六条件里本方至少满足几项（S4: 3）
++ENTRY_MIN_EMA_SLOPE_ATR = 0.3      # EMA20 最近 5 根斜率（ATR 倍数）至少这么大（S4: 0.3）
++ENTRY_MIN_EMA_DIST_ATR = 0.3       # 收盘距 EMA20（顺势侧，ATR 倍数）至少这么大（S4: 0.3）
++# 突破单入场价必须比当前收盘顺势再远至少这么多 ATR：贴着脸的“微突破”假突破概率高
++# （实盘 80 笔统计：入场距收盘 >=0.7ATR 命中率 41%，<0.3ATR 只有 14~18%；S4: 0.3）。
++ENTRY_STOP_MIN_DIST_ATR = 0.3
++# 是否允许空仓新挂限价单 place_limit。实盘 80 笔统计里限价单 TP1 命中率只有 16%（突破单 30%），
++# S4 回测里唯一一笔限价单也亏 -0.73R；实验方案 S9_stop_only 会把它设为 False 只允许突破单。
++ENTRY_ALLOW_LIMIT = True
++# 是否允许 AI 用 close 主动平仓。实盘/回测汇总里主动平仓目前全部是亏损离场（会拉低胜率），
++# 实验方案 S12_no_close 会设为 False 只靠止盈/止损/移动止损/反向平仓触发单出场。
++AI_CLOSE_ENABLED = True
++
++# 移动止损的节奏（盈利后慢慢上移，不要过早/过频把赢单砍成小赚）：
++# - 浮盈不足 TRAIL_START_PROFIT_R 不动止损；
++# - 新止损最多锁住「当前浮盈 - TRAIL_BUFFER_R」，始终给现价留一段回撤缓冲；
++# - 每次至少上移 TRAIL_MIN_STEP_R 才改（程序硬性校验，不满足就拒绝这次 modify）。
++TRAIL_START_PROFIT_R = 0.5
++TRAIL_BUFFER_R = 0.5
++TRAIL_MIN_STEP_R = 0.25
++
++# 空仓开仓挂单超过这么多根已收盘 K 线还没触发 → 程序自动撤单（0 = 不自动撤）。
++# 只清理空仓的开仓挂单；持仓期间的反向平仓触发单不按这条撤。
++PENDING_CANCEL_BARS = 8
++
+ # 每个“品种 + 周期”的交易日从服务器时间几点开始（秒，相对 00:00；不写=0）。
+ # 键可以是 "SYMBOL" 或 "SYMBOL:5m"；先查 "SYMBOL:5m"，没有再用 "SYMBOL"。
+ # 例：某指数在服务器时间 15:30 开盘 -> "NAS100": 15*3600+30*60。
+diff --git a/sim/engine.py b/sim/engine.py
+index e82ec23..61cdbef 100644
+--- a/sim/engine.py
++++ b/sim/engine.py
+@@ -14,6 +14,8 @@ import pandas as pd
+ 
+ from . import config as C
+ from . import data as D
++from . import entry_filter
++from . import market_setup
+ from . import prompt as P
+ 
+ 
+@@ -55,7 +57,8 @@ class ZonePlan:
+ class BarDecision:
+     """逐根决策。action 之一：
+     hold（不动）/ place_stop（挂突破单）/ place_limit（挂限价单）/
+-    cancel（撤单）/ modify（仅延伸未触发的止盈）。
++    cancel（撤单）/ modify（持仓时把止损向盈利方向移动、延伸未触发的止盈）/
++    close（按当前收盘价主动平仓）。
+     下单必须给 tp1 和 tp2（tp1 可等于 tp2）；盈亏比由 rules 锁在 [1.0,1.5]。
+     """
+     action: str
+@@ -346,11 +349,15 @@ def _do_half_tp1(pos: Position, *, bar_time: int | None = None,
+         pos.tp1_t = int(bar_time)
+     if settled_at is not None and pos.tp1_settled_at is None:
+         pos.tp1_settled_at = int(settled_at)
+-    # 剩半仓止损移到入场价（保本）；原止损留一份给 TP1 当根判定用
++    # 剩半仓止损移到入场价（保本）；如果 AI 之前已经把止损移到更有利的位置
++    # （多单高于入场价 / 空单低于入场价），保留更有利的那个，保本不能倒退回撤。
+     if pos.pre_be_sl is None:
+         pos.pre_be_sl = pos.sl
+         pos.be_armed_t = int(bar_time) if bar_time is not None else None
+-    pos.sl = pos.entry
++    if pos.side == "buy":
++        pos.sl = max(pos.sl, pos.entry)
++    else:
++        pos.sl = min(pos.sl, pos.entry)
+ 
+ 
+ def _which_first(pos: Position, bar_time: int, sl_price: float, tp_price: float) -> str:
+@@ -759,6 +766,12 @@ class EpisodeRunner:
+                 fill["position"] = asdict(st.position)
+             return
+ 
++        # 空仓开仓挂单超过 PENDING_CANCEL_BARS 根已收盘 K 线还没触发 -> 自动撤单。
++        # 本根的成交判定已在上方做完：挂单已有完整的 N 根机会，第 N 根仍未触发才撤。
++        if st.position is None and st.pending is not None:
++            limit_bars = int(getattr(C, "PENDING_CANCEL_BARS", 8) or 0)
++            if limit_bars > 0 and self._pending_age_bars(j) >= limit_bars:
++                self._expire_pending(j, bar_time, limit_bars)
+         if passive:
+             # 停机时只执行已有指令，不用事后行情伪造当时的 AI 决策。
+             self.ep.steps.append(_snap(j, bar, st, BarDecision('hold', reason='离线补算，仅执行原订单'),
+@@ -782,10 +795,34 @@ class EpisodeRunner:
+             return False                    # 同一根的正常流程只决策一次；手动“立即分析”可以再决策
+         st = self.state
+         before = deepcopy(st)
+-        _apply_decision(dec, st)
++        trace = getattr(self.decider, "last_trace", None)
++        zone = {"upper": self.plan.upper, "lower": self.plan.lower,
++                "upper_band": list(self.upper_band), "lower_band": list(self.lower_band)}
++        if dec.action == "close":
++            # 主动平仓：按当前收盘价了结，结束本局（实盘由桥接在收尾时按市价平掉真实持仓）。
++            if not getattr(C, "AI_CLOSE_ENABLED", True):
++                dec.reason = '当前规则已禁用主动平仓 close。' + (dec.reason or '')
++                self.ep.steps.append(_snap(j, bar, st, dec, extra={
++                    "zone": zone, "trace": trace, "manual": manual, "applied": False}))
++                return True
++            if st.position is None:
++                dec.reason = '未持仓，不能主动平仓。' + (dec.reason or '')
++                self.ep.steps.append(_snap(j, bar, st, dec, extra={
++                    "zone": zone, "trace": trace, "manual": manual, "applied": False}))
++                return True
++            st.pending = None
++            self.ep.steps.append(_snap(j, bar, st, dec, extra={
++                "zone": zone, "trace": trace, "manual": manual, "applied": True}))
++            self.engaged = True
++            self._finish_auto_exit(j, bar, float(bar['close']), "主动平仓")
++            return True
++        blocked = self._entry_blocked(dec, st, df, j)
++        if blocked:
++            dec.reason = f"入场过滤拦截：{blocked}。" + (dec.reason or '')
++        else:
++            _apply_decision(dec, st, ref_price=float(bar['close']))
+         # 每根用 AI 重判的支撑/阻力更新区间带（只更新显示参考，不动已有挂单/持仓）。
+         self._update_zone(dec, bar)
+-        trace = getattr(self.decider, "last_trace", None)
+         reverse_exit = (
+             before.position is not None
+             and dec.action in ("place_stop", "place_limit")
+@@ -794,9 +831,7 @@ class EpisodeRunner:
+             and before != st
+         )
+         self.ep.steps.append(_snap(j, bar, st, dec,
+-                                   extra={"zone": {"upper": self.plan.upper, "lower": self.plan.lower,
+-                                                   "upper_band": list(self.upper_band),
+-                                                   "lower_band": list(self.lower_band)},
++                                   extra={"zone": zone,
+                                           "trace": trace, "manual": manual, "applied": before != st,
+                                           "reverse_exit": reverse_exit}))
+         if before != st:
+@@ -804,6 +839,52 @@ class EpisodeRunner:
+             self._reviews.append((len(self._bars), self.ep.steps[-1], before, deepcopy(st)))
+         return True
+ 
++    def _pending_age_bars(self, j) -> int:
++        """当前挂单从最近一次下/改单的 K 线算起，已经过了多少根已收盘 K 线。"""
++        if self.ep is None:
++            return 0
++        for s in reversed(self.ep.steps):
++            if "event" in s:
++                continue
++            dec = s.get("decision") or {}
++            if dec.get("action") in ("place_stop", "place_limit") and s.get("pending"):
++                try:
++                    return max(0, int(j) - int(s.get("bar_index", j)))
++                except (TypeError, ValueError):
++                    return 0
++        return 0
++
++    def _expire_pending(self, j, bar_time, limit_bars: int) -> bool:
++        """挂单超时未触发：清掉挂单并记一条 expire 事件（桥接下一轮同步会撤销券商挂单）。"""
++        st = self.state
++        if st.pending is None:
++            return False
++        st.pending = None
++        if self.ep is not None:
++            self.ep.steps.append({
++                "event": "expire", "bar_index": int(j), "t": int(bar_time), "n": int(limit_bars),
++                "reason": f"挂单超过 {int(limit_bars)} 根 K 线未触发，已自动撤单",
++            })
++        return True
++
++    def _entry_blocked(self, dec, state, df, j) -> str:
++        """空仓开新单前的硬性入场过滤；返回拒绝原因（空串=通过）。"""
++        if dec.action not in ("place_stop", "place_limit") or state.position is not None:
++            return ""
++        if not getattr(C, "ENTRY_FILTER_ENABLED", True):
++            return ""
++        side = str(dec.side or "").strip().lower()
++        if side not in ("buy", "sell"):
++            return ""                       # 方向非法交给 _apply_decision 按原规则拒绝
++        try:
++            setup = market_setup.evaluate(df.iloc[max(0, j - C.CONTEXT_BARS + 1):j + 1])
++            close = float(df["close"].iloc[j])
++        except Exception:
++            setup, close = {}, None
++        ok, why = entry_filter.check(setup, side, action=dec.action,
++                                     entry=float(dec.entry or 0) or None, close=close)
++        return "" if ok else why
++
+     def _update_zone(self, dec: "BarDecision", bar):
+         """AI 每根给的 upper/lower 重判支撑阻力：更新 plan 和区间带（显示用）。
+         两个价都要有效(>0)、上>下、且宽度 >= MIN_TP1_ATR*ATR 才更新；
+@@ -897,20 +978,64 @@ def _apply_decision(dec: BarDecision, state: EpisodeState, ref_price: float | No
+     elif a == "cancel":
+         state.pending = None
+     elif a == "modify":
+-        # 不再调用开仓的盈亏比修正，否则延伸 TP1 会连带移动止损。
++        # 不再调用开仓的盈亏比修正，否则调整止损/止盈会连带改动风险分母。
+         p = state.position
+-        requested = {'tp1': dec.tp1, 'tp2': dec.tp2}
++        requested = {'sl': dec.sl, 'tp1': dec.tp1, 'tp2': dec.tp2}
+         notes = []
+-        if p and dec.sl and dec.sl != p.sl:
+-            notes.append('止损已锁定')
+         # 快照和经验卡只记录实际变更；模型原始请求另存在 trace 中。
+         dec.entry = dec.sl = dec.tp1 = dec.tp2 = 0.0
+         if p is None:
+-            dec.reason = '未持仓，不能延伸止盈。' + dec.reason
++            dec.reason = '未持仓，不能修改止损止盈。' + dec.reason
+             return
+         dec.side = p.side
+         direction = 1 if p.side == 'buy' else -1
+-        # 先处理远端，允许一次将两个目标一起外移，但不自动移动未指定的目标。
++        # 止损：只能向盈利方向移动（收紧风险，多单上移/空单下移），不能放宽、
++        # 不能越过现价（否则下一根必然立刻触发）。ref_price 是当前收盘价。
++        if requested['sl']:
++            try:
++                sl_new = float(requested['sl'])
++            except (TypeError, ValueError):
++                sl_new = float('nan')
++            if not math.isfinite(sl_new) or sl_new <= 0:
++                notes.append('止损价无效')
++            elif abs(sl_new - p.sl) <= 1e-9:
++                pass                                    # 没变化
++            elif direction * (sl_new - p.sl) < 0:
++                notes.append('止损只能向盈利方向移动（不能放宽）')
++            elif ref_price is not None and ref_price > 0 and direction * (float(ref_price) - sl_new) <= 0:
++                notes.append('止损不能越过现价')
++            else:
++                # 盈利后慢慢上移止损的节奏校验（只有拿到当前收盘价才算浮盈）：
++                # 1) 浮盈达到门槛才允许移动；2) 新止损至少给现价留缓冲；
++                # 3) 每次至少上移一个最小步长，避免每根 K 线挪一点点被正常回调扫掉。
++                trail_err = None
++                if ref_price is not None and ref_price > 0:
++                    risk = float(getattr(p, 'initial_risk', 0) or state.risk or 0)
++                    if risk > 0:
++                        profit_r = direction * (float(ref_price) - p.entry) / risk
++                        start_r = float(getattr(C, 'TRAIL_START_PROFIT_R', 0.5) or 0)
++                        buffer_r = float(getattr(C, 'TRAIL_BUFFER_R', 0.5) or 0)
++                        step_r = float(getattr(C, 'TRAIL_MIN_STEP_R', 0.25) or 0)
++                        locked_new = direction * (sl_new - p.entry) / risk
++                        locked_old = direction * (p.sl - p.entry) / risk
++                        max_lock = profit_r - buffer_r
++                        if profit_r < start_r - 1e-9:
++                            trail_err = (f'浮盈 {profit_r:.2f}R 不足 {start_r:g}R，'
++                                         f'暂不移动止损')
++                        elif locked_new > max_lock + 1e-9:
++                            trail_err = (f'新止损锁利 {locked_new:.2f}R 超过上限 {max(0.0, max_lock):.2f}R'
++                                         f'（需给现价留 {buffer_r:g}R 回撤缓冲）')
++                        elif locked_new - locked_old < step_r - 1e-9:
++                            trail_err = (f'每次移动至少 {step_r:g}R'
++                                         f'（本次仅 {locked_new - locked_old:.2f}R）')
++                if trail_err:
++                    notes.append(trail_err)
++                else:
++                    old_sl = p.sl
++                    p.sl = sl_new
++                    dec.sl = sl_new
++                    notes.append(f'止损 {old_sl} → {sl_new}')
++        # 止盈：先处理远端，允许一次将两个目标一起外移，但不自动移动未指定的目标。
+         for field in ('tp2', 'tp1'):
+             price = requested[field]
+             old = getattr(p, field)
+@@ -927,8 +1052,8 @@ def _apply_decision(dec: BarDecision, state: EpisodeState, ref_price: float | No
+                 setattr(p, field, price)
+                 setattr(dec, field, price)
+                 notes.append(f'{label} {old} → {price}')
+-        dec.reason = ('；'.join(notes) or '未提供更远的止盈目标') + '。' + dec.reason
+-    # close / hold: close 的即时平仓先不支持（用 auto_exit 出场），hold 不动
++        dec.reason = ('；'.join(notes) or '未提供有效的止损或止盈调整') + '。' + dec.reason
++    # close 在 commit_decision 里按当前收盘价直接了结（结束本局）；hold 不动
+ 
+ 
+ def _final_R(pos: Position, exit_px: float, risk: float, outcome: str) -> float:
+diff --git a/sim/entry_filter.py b/sim/entry_filter.py
+new file mode 100644
+index 0000000..d20570f
+--- /dev/null
++++ b/sim/entry_filter.py
+@@ -0,0 +1,54 @@
++"""硬性入场过滤：趋势条件 + EMA20 斜率/距离，只放行顺势且已经拉开均线的入场。
++
++阈值来自实盘 80 笔带标签交易的统计 + 黄金 15m 多方案回测（S4_loose_entry 综合第一）：
++- 趋势条件本方不足 3/6：胜率明显偏低；
++- EMA20 在交易方向上斜率不够（走平/反向）：TP1 命中率偏低；
++- 收盘贴着 EMA20（顺势侧距离 <0.3 ATR）：缠绕区最容易被打；
++- 突破单入场价距收盘不足 0.3 ATR：贴脸假突破。
++数据不足（比如单元测试的小 DataFrame、经验卡只有 20 根 K 线）时不拦截。
++"""
++from __future__ import annotations
++
++from . import config as C
++
++
++def check(setup: dict | None, side: str, *, action: str = "",
++          entry: float | None = None, close: float | None = None) -> tuple[bool, str]:
++    """返回 (通过, 拒绝原因)。setup 来自 market_setup.evaluate()。
++
++    action/entry/close 用于校验突破单的入场价不要贴着现价（贴脸假突破）。
++    """
++    if not getattr(C, "ENTRY_FILTER_ENABLED", True):
++        return True, ""
++    if str(action or "").strip().lower() == "place_limit" and not getattr(C, "ENTRY_ALLOW_LIMIT", True):
++        return False, "当前规则只允许突破单 place_stop，限价单 place_limit 已禁用"
++    side = str(side or "").strip().lower()
++    if side not in ("buy", "sell") or not setup:
++        return True, ""
++    sgn = 1 if side == "buy" else -1
++
++    score = setup.get("bull_count") if side == "buy" else setup.get("bear_count")
++    if score is not None:
++        need = int(getattr(C, "ENTRY_TREND_MIN_SCORE", 3) or 3)
++        if int(score) < need:
++            return False, f"趋势条件本方 {int(score)}/6，要求≥{need}"
++
++    slope = setup.get("ema_slope_atr")
++    min_slope = float(getattr(C, "ENTRY_MIN_EMA_SLOPE_ATR", 0.3) or 0.0)
++    if slope is not None and min_slope > 0 and sgn * float(slope) < min_slope - 1e-9:
++        return False, f"EMA20 顺势斜率 {sgn * float(slope):+.2f} ATR < {min_slope:g}"
++
++    dist = setup.get("ema_dist_atr")
++    min_dist = float(getattr(C, "ENTRY_MIN_EMA_DIST_ATR", 0.3) or 0.0)
++    if dist is not None and min_dist > 0 and sgn * float(dist) < min_dist - 1e-9:
++        return False, f"距 EMA20 {sgn * float(dist):+.2f} ATR < {min_dist:g}（贴着均线/另一侧）"
++
++    if str(action or "").lower() == "place_stop" and entry is not None and close is not None:
++        atr = setup.get("atr")
++        min_entry = float(getattr(C, "ENTRY_STOP_MIN_DIST_ATR", 0.3) or 0.0)
++        if atr and min_entry > 0:
++            gap_atr = sgn * (float(entry) - float(close)) / float(atr)
++            if gap_atr < min_entry - 1e-9:
++                return False, (f"突破单入场价距现价仅 {gap_atr:+.2f} ATR < {min_entry:g}"
++                               f"（贴脸假突破，等突破更远/回踩确认）")
++    return True, ""
+diff --git a/sim/market_setup.py b/sim/market_setup.py
+new file mode 100644
+index 0000000..4a30e4e
+--- /dev/null
++++ b/sim/market_setup.py
+@@ -0,0 +1,283 @@
++"""程序计算的客观行情快照：趋势六条件 + 入场过滤/经验卡匹配用的无量纲指标。
++
++趋势六条件（和页面的黄金趋势判断同一套逻辑，全部满足才算趋势）：
++1. 三根均线依次排列（MA5/MA10/MA20 多头排列或空头排列）
++2. 布林带中轨斜率（向上/向下）
++3. 价格在布林中轨上方/下方（最近 3 根收盘同侧）
++4. 最近 5 根方向一致（至少 4 根朝同方向推进且净变化同向）
++5. 布林带带宽扩张（当前带宽 > 此前 20 根均值）
++6. 高低结构（多头高点抬高且低点抬高；空头相反）
++
++无量纲指标（跨品种可比，用于入场过滤和经验卡相似度匹配）：
++ema_dist_atr  收盘距 EMA20 的 ATR 倍数（正=在均线上方）
++ema_slope_atr EMA20 最近 5 根斜率（ATR 倍数）
++pos20         收盘在近 20 根最高/最低区间中的位置（0~1）
++ret3_atr      最近 3 根累计涨跌（ATR 倍数）
++"""
++from __future__ import annotations
++
++import math
++
++import pandas as pd
++
++MA_PERIODS = (5, 10, 20)
++BOLL_PERIOD = 20
++BOLL_MULT = 2.0
++BANDWIDTH_LOOKBACK = 20
++PRICE_SIDE_BARS = 3
++DIRECTION_BARS = 5
++DIRECTION_MIN = 4
++STRUCT_BARS = 3
++
++CONDITION_LABELS = (
++    ("ma", "三均线排列"),
++    ("slope", "布林中轨斜率"),
++    ("price", "价格在中轨同侧"),
++    ("direction", "近5根方向一致"),
++    ("bandwidth", "布林带宽扩张"),
++    ("structure", "高低结构"),
++)
++SETUP_KEYS = ("ema_dist_atr", "ema_slope_atr", "pos20", "ret3_atr")
++
++
++def _trend_conditions(close: pd.Series, high: pd.Series, low: pd.Series) -> dict | None:
++    n = len(close)
++    need = max(max(MA_PERIODS), BOLL_PERIOD + BANDWIDTH_LOOKBACK,
++               PRICE_SIDE_BARS, DIRECTION_BARS + 1, STRUCT_BARS * 2)
++    if n < need:
++        return None
++    i = n - 1
++    ma = {p: close.rolling(p).mean() for p in MA_PERIODS}
++    mid = close.rolling(BOLL_PERIOD).mean()
++    std = close.rolling(BOLL_PERIOD).std(ddof=0)
++    bw = ((mid + BOLL_MULT * std) - (mid - BOLL_MULT * std)) / mid * 100.0
++    vals = [close.iloc[i], mid.iloc[i], mid.iloc[i - 1], bw.iloc[i],
++            *(ma[p].iloc[i] for p in MA_PERIODS)]
++    try:
++        if not all(math.isfinite(float(v)) for v in vals):
++            return None
++    except (TypeError, ValueError):
++        return None
++
++    ma5, ma10, ma20 = (float(ma[p].iloc[i]) for p in MA_PERIODS)
++    mid_now, mid_prev = float(mid.iloc[i]), float(mid.iloc[i - 1])
++    ma_bull, ma_bear = ma5 > ma10 > ma20, ma5 < ma10 < ma20
++    slope_bull, slope_bear = mid_now > mid_prev, mid_now < mid_prev
++
++    c_tail = close.iloc[i - PRICE_SIDE_BARS + 1:i + 1].to_numpy(float)
++    m_tail = mid.iloc[i - PRICE_SIDE_BARS + 1:i + 1].to_numpy(float)
++    price_bull = bool((c_tail > m_tail).all())
++    price_bear = bool((c_tail < m_tail).all())
++
++    diffs = close.diff().iloc[i - DIRECTION_BARS + 1:i + 1].to_numpy(float)
++    up_n, down_n, net = int((diffs > 0).sum()), int((diffs < 0).sum()), float(diffs.sum())
++    dir_bull = up_n >= DIRECTION_MIN and net > 0
++    dir_bear = down_n >= DIRECTION_MIN and net < 0
++
++    bw_now = float(bw.iloc[i])
++    bw_prev_mean = float(bw.iloc[i - BANDWIDTH_LOOKBACK:i].mean())
++    bw_ok = math.isfinite(bw_prev_mean) and bw_now > bw_prev_mean
++
++    hi_recent = float(high.iloc[i - STRUCT_BARS + 1:i + 1].max())
++    hi_prev = float(high.iloc[i - STRUCT_BARS * 2 + 1:i - STRUCT_BARS + 1].max())
++    lo_recent = float(low.iloc[i - STRUCT_BARS + 1:i + 1].min())
++    lo_prev = float(low.iloc[i - STRUCT_BARS * 2 + 1:i - STRUCT_BARS + 1].min())
++    struct_bull = hi_recent > hi_prev and lo_recent > lo_prev
++    struct_bear = hi_recent < hi_prev and lo_recent < lo_prev
++
++    bull = [ma_bull, slope_bull, price_bull, dir_bull, bw_ok, struct_bull]
++    bear = [ma_bear, slope_bear, price_bear, dir_bear, bw_ok, struct_bear]
++    bull_n, bear_n = sum(bull), sum(bear)
++    if bull_n == len(bull):
++        trend = "bull"
++    elif bear_n == len(bear):
++        trend = "bear"
++    else:
++        trend = "none"
++    return {
++        "trend": trend,
++        "bull_count": bull_n,
++        "bear_count": bear_n,
++        "cond_bull": {key: bool(bull[j]) for j, (key, _) in enumerate(CONDITION_LABELS)},
++        "cond_bear": {key: bool(bear[j]) for j, (key, _) in enumerate(CONDITION_LABELS)},
++    }
++
++
++def _atr_from_frame(df: pd.DataFrame, close: pd.Series, high: pd.Series, low: pd.Series) -> float | None:
++    if "atr" in df.columns:
++        try:
++            v = float(pd.to_numeric(df["atr"], errors="coerce").iloc[-1])
++            if math.isfinite(v) and v > 0:
++                return v
++        except (TypeError, ValueError, IndexError):
++            pass
++    n = len(close)
++    if n < 2:
++        return None
++    trs = []
++    for j in range(max(1, n - 14), n):
++        pc = float(close.iloc[j - 1])
++        trs.append(max(float(high.iloc[j]) - float(low.iloc[j]),
++                       abs(float(high.iloc[j]) - pc), abs(float(low.iloc[j]) - pc)))
++    if not trs:
++        return None
++    v = sum(trs) / len(trs)
++    return v if math.isfinite(v) and v > 0 else None
++
++
++def evaluate(df: pd.DataFrame | None) -> dict:
++    """用最后一根已收盘 K 线算客观快照；数据不足返回 {}。"""
++    if df is None or len(df) < 10:
++        return {}
++    try:
++        d = df.reset_index(drop=True)
++        close = pd.to_numeric(d["close"], errors="coerce")
++        high = pd.to_numeric(d["high"], errors="coerce")
++        low = pd.to_numeric(d["low"], errors="coerce")
++        if close.tail(5).isna().any() or high.tail(5).isna().any() or low.tail(5).isna().any():
++            return {}
++        atr = _atr_from_frame(d, close, high, low)
++        if atr is None:
++            return {}
++        ema = None
++        if "ema20" in d.columns:
++            ec = pd.to_numeric(d["ema20"], errors="coerce")
++            if pd.notna(ec.iloc[-1]):
++                ema = ec
++        if ema is None:
++            ema = close.ewm(span=20, adjust=False).mean()
++        ema_now = float(ema.iloc[-1])
++        if not math.isfinite(ema_now):
++            return {}
++        ema_prev = ema_now
++        if len(ema) >= 6 and pd.notna(ema.iloc[-6]):
++            ema_prev = float(ema.iloc[-6])
++        close_now = float(close.iloc[-1])
++        tail = slice(max(0, len(d) - 20), len(d))
++        hi20 = float(high.iloc[tail].max())
++        lo20 = float(low.iloc[tail].min())
++        pos20 = (close_now - lo20) / (hi20 - lo20) if hi20 > lo20 else 0.5
++        ret3 = close_now - float(close.iloc[-4]) if len(close) >= 4 else 0.0
++        out = {
++            "atr": round(atr, 6),
++            "ema_dist_atr": round((close_now - ema_now) / atr, 4),
++            "ema_slope_atr": round((ema_now - ema_prev) / atr, 4),
++            "pos20": round(max(0.0, min(1.0, pos20)), 4),
++            "ret3_atr": round(ret3 / atr, 4),
++        }
++        trend = _trend_conditions(close, high, low)
++        if trend:
++            out.update(trend)
++        return out
++    except (KeyError, TypeError, ValueError, IndexError):
++        return {}
++
++
++def snapshot_features(df: pd.DataFrame | None) -> dict:
++    """经验卡匹配用的紧凑特征（不含价格单位）。"""
++    ev = evaluate(df)
++    out = {k: ev[k] for k in SETUP_KEYS if k in ev}
++    if ev.get("trend"):
++        out["trend"] = ev["trend"]
++    return out
++
++
++def features_from_bars_text(text: str | None) -> dict:
++    """从经验卡存的最近 20 根 K 线（开,高,低,收,ema20,量...）反推紧凑特征。
++
++    旧卡没有保存 setup 字段时用它兜底；20 根不够算完整趋势六条件，只给均线/区间指标。
++    """
++    rows = [r for r in str(text or "").split(";") if r.strip()]
++    if len(rows) < 10:
++        return {}
++    rows = rows[-20:]
++    opens, highs, lows, closes, emas = [], [], [], [], []
++    for row in rows:
++        parts = row.split(",")
++        if len(parts) < 4:
++            return {}
++        try:
++            o, h, l, c = (float(parts[k]) for k in range(4))
++        except ValueError:
++            return {}
++        if not all(math.isfinite(x) and x > 0 for x in (o, h, l, c)):
++            return {}
++        opens.append(o)
++        highs.append(h)
++        lows.append(l)
++        closes.append(c)
++        ema = None
++        if len(parts) > 4 and parts[4].strip() not in ("", "-"):
++            try:
++                v = float(parts[4])
++                if math.isfinite(v) and v > 0:
++                    ema = v
++            except ValueError:
++                ema = None
++        emas.append(ema)
++    if len(closes) < 10:
++        return {}
++    trs = []
++    for j in range(max(1, len(closes) - 14), len(closes)):
++        pc = closes[j - 1]
++        trs.append(max(highs[j] - lows[j], abs(highs[j] - pc), abs(lows[j] - pc)))
++    atr = sum(trs) / len(trs) if trs else 0.0
++    if not math.isfinite(atr) or atr <= 0:
++        return {}
++    # EMA20：优先用卡里存的 ema20 列；缺失就从收盘价递推
++    if emas[-1] is None:
++        alpha = 2.0 / 21.0
++        val = closes[0]
++        emas = []
++        for c in closes:
++            val = c if not emas else val + alpha * (c - val)
++            emas.append(val)
++    ema_now = float(emas[-1])
++    ema_prev = float(emas[-6]) if len(emas) >= 6 and emas[-6] is not None else ema_now
++    close_now = closes[-1]
++    hi20, lo20 = max(highs), min(lows)
++    pos20 = (close_now - lo20) / (hi20 - lo20) if hi20 > lo20 else 0.5
++    ret3 = close_now - closes[-4] if len(closes) >= 4 else 0.0
++    return {
++        "ema_dist_atr": round((close_now - ema_now) / atr, 4),
++        "ema_slope_atr": round((ema_now - ema_prev) / atr, 4),
++        "pos20": round(max(0.0, min(1.0, pos20)), 4),
++        "ret3_atr": round(ret3 / atr, 4),
++    }
++
++
++def _trend_line(label: str, tr: dict) -> str:
++    side = tr.get("trend")
++    out = []
++    for key, name in (("bull", "多头"), ("bear", "空头")):
++        cond = tr.get(f"cond_{key}") or {}
++        missing = [lbl for k, lbl in CONDITION_LABELS if not cond.get(k)]
++        out.append(f"{name} {tr.get(f'{key}_count', 0)}/6"
++                   + (f"（未满足：{'、'.join(missing)}）" if missing else "（全部满足）"))
++    verdict = {"bull": "多头趋势", "bear": "空头趋势"}.get(side, "非趋势")
++    return f"{label}趋势条件（当前判定：{verdict}）：" + "；".join(out)
++
++
++def describe(setup: dict | None, h1_setup: dict | None = None) -> str:
++    """把客观快照写成提示词里的一段文字；没有可用数据返回空串。"""
++    setup = setup or {}
++    lines = []
++    if setup.get("cond_bull"):
++        lines.append(_trend_line("当前周期", setup))
++    if h1_setup and h1_setup.get("cond_bull"):
++        lines.append(_trend_line("大周期", h1_setup))
++    if any(k in setup for k in SETUP_KEYS):
++        bits = []
++        if "ema_dist_atr" in setup:
++            bits.append(f"收盘距 EMA20 {setup['ema_dist_atr']:+.2f} ATR")
++        if "ema_slope_atr" in setup:
++            bits.append(f"EMA20 最近5根斜率 {setup['ema_slope_atr']:+.2f} ATR")
++        if "ret3_atr" in setup:
++            bits.append(f"最近3根累计 {setup['ret3_atr']:+.2f} ATR")
++        if "pos20" in setup:
++            bits.append(f"20根区间位置 {setup['pos20'] * 100:.0f}%")
++        if bits:
++            lines.append("均线/波动：" + "；".join(bits))
++    if not lines:
++        return ""
++    return "\n".join(["【客观指标（程序按上一根已收盘K线计算；趋势与入场过滤以此为准）】", *lines])
+diff --git a/sim/prompt.py b/sim/prompt.py
+index 482de49..1fbbb40 100644
+--- a/sim/prompt.py
++++ b/sim/prompt.py
+@@ -415,7 +415,8 @@ ema20 是20根指数均线（只用该根及之前的收盘价算，无未来信
+ - place_stop：挂突破单（价格突破某价才成交）。
+ - place_limit：挂限价单（价格回到某价才成交）。
+ - cancel：撤掉当前挂单。
+-- modify：仅持仓时可用，只能将尚未触发的止盈目标向盈利方向延伸。
++- modify：仅持仓时可用：可以把止损向盈利方向移动（保本或追踪止损，只能收紧不能放宽、不能越过现价），也可以把尚未触发的止盈目标向盈利方向延伸。
++- close：{CLOSE_ACTION_RULE}
+ 
+ 新开仓订单类型偏好（仅针对空仓开新单；持仓期间的反向平仓触发单不受此限）：
+ - 趋势周期（极速上涨、极速下跌、上涨通道、下跌通道）：尽量多用突破单（place_stop），等价格顺势突破信号棒高/低点或关键结构确认再成交；尽量少用限价单（place_limit），不要为了拿更好价格或照搬参考资料里的“回调/均线挂限价”而逆势接单，没有清晰突破信号宁可 hold。
+@@ -427,21 +428,31 @@ CVD 背离自主判断参考（仅当下方 K 线提供 净量/cvd 时结合价
+ - 看跌顶背离：价格创阶段新高（含上影线）但对应 cvd 未同步创新高、反而回落或净量明显转负，往往说明上方买盘乏力、存在被动抛压吸收。此环境下慎追多或挂多；若当前已有未成交多单且动能转弱，应优先评估 cancel 撤单。
+ - 极速单边强趋势中的短暂背离也可能继续被趋势碾压，请结合 20EMA、大周期方向与信号棒形态综合判断，并在 reason 里写清 CVD 是否有背离以及是否影响你的决策。
+ 
+-注意：你不能主动市价平仓。有持仓时，出场靠止盈(tp1/tp2)、止损、反向平仓触发单、或到时间自动平仓。
++注意：持仓时可以用 close 按当前收盘价主动平仓（实盘按市价平掉真实持仓），也可以挂反向平仓触发单、移动止损、止盈/止损或到时间自动出场。
+ 持仓期间若给出反向挂单（如持多单时下空单 place_stop/place_limit，或持空单时下多单），系统会自动将其转为当前持仓的反向平仓触发单：价格触及该挂单价即直接平仓结束本局，不会反手开新仓；也可以 cancel 撤掉该平仓挂单。
+-成交后止损由程序管理：你不能通过 modify 移动、保本或追踪止损；TP1 触发平半仓时，程序会自动把剩余半仓的止损移到入场价（保本），之后不再移动。即使历史案例做过，也不能自己照做。
++空仓开仓挂单（place_stop / place_limit）超过 {PENDING_CANCEL_BARS} 根已收盘 K 线仍未触发，程序会自动撤单；信号提前失效时你也可以主动 cancel。
++成交后止损可以按行情通过 modify 向盈利方向移动（多单往上移、空单往下移），用来保本或锁定利润；只能收紧风险，不能放宽，也不能移到现价另一侧。移动止损要跟着浮盈慢慢来（程序会校验：浮盈不足 {TRAIL_START_PROFIT_R}R 不允许移动；新止损至少给现价留 {TRAIL_BUFFER_R}R 回撤缓冲；每次至少上移 {TRAIL_MIN_STEP_R}R），不能满足的 modify 会被程序拒绝。TP1 触发平半仓时，程序会自动把剩余半仓的止损移到入场价（若你已把止损移到更有利的位置则保留更有利的那个）。
+ 多单新目标必须高于该目标当前价，空单必须低于该目标当前价；TP1 不得比 TP2 更远。
+ TP1 平半仓后只能延伸 TP2。没有更远且合理的结构目标就 hold，禁止拉近止盈。
+ 
+-持仓管理纪律（严控反向平仓、延伸止盈与反复挂撤）：
+-- 严控持仓反向平仓单（特别是反向限价单）：
+-  1. 明确禁止用反向平仓单变相“拉近止盈”或“微利保本”。
+-  2. 已平半仓（TP1 已落袋）且大周期趋势结构未反转时，默认 hold 扛保本止损（已移到入场价）去博 TP2，容忍当前周期的正常两腿回调以及短时跌破/站上当前周期 EMA20。
+-  3. 禁止在反弹/回踩的第一道均线或小阻力/小支撑位（如当前周期 EMA20）挂微利反向限价平仓单（价格重回均线顺势一侧往往是趋势恢复的起点，不是离场点）；真需要防守离场，必须等大周期结构真正破坏或关键波段高低点失守，并优先使用跌破/突破关键结构的反向突破单（place_stop），而非贴着现价的限价单。
+-- 收紧 modify 延伸 TP2 的时机：
+-  只有在价格顺势推进、接近原 TP2 且动能强劲时，才允许向下一个真实可达的结构位延伸 TP2；价格处于回调阶段或跌破/失守当前周期 EMA20 期间，禁止盲目把 TP2 拉远（避免目标脱离结构而诱发后续恐慌提前平仓）。
+-- 减少反复挂撤：
+-  持仓时不要因为单根 K 线的小背离、小十字星或轻微停顿就匆忙挂平仓单，下一两根又推翻撤单；没有明确的趋势结构破坏信号时优先 hold。
++【开仓前必须通过的入场过滤（程序硬性拦截：不满足时挂单会被直接拒绝，不要硬挂）】
++1. 趋势条件：按【客观指标】里的六项趋势条件（三均线依次排列、布林中轨斜率、价格在中轨同侧、近5根方向一致、布林带宽扩张、高低结构）判断，做多/做空必须本方满足至少 {ENTRY_TREND_MIN_SCORE}/6；大周期趋势相反时不做逆势单。
++2. EMA20 斜率：交易方向上 EMA20 最近5根斜率至少 {ENTRY_MIN_EMA_SLOPE_ATR} 个 ATR（均线走平或反向不做）。
++3. 价格位置：收盘必须在 EMA20 顺势一侧、且距离至少 {ENTRY_MIN_EMA_DIST_ATR} 个 ATR（贴着均线或缠绕区不做）。
++4. 不追已经走完的行情：最近 3 根已沿交易方向走超过 1 个 ATR，或价格已在近 20 根区间 85% 以外的极端位置时，不追突破，等回踩/整理后的二次突破再挂。
++5. {ENTRY_LIMIT_RULE}
++6. 突破单不要贴脸假突破：place_stop 入场价必须比当前收盘价顺势再远至少 {ENTRY_STOP_MIN_DIST_ATR} 个 ATR（做多 entry ≥ 收盘+{ENTRY_STOP_MIN_DIST_ATR}ATR，做空 entry ≤ 收盘−{ENTRY_STOP_MIN_DIST_ATR}ATR），否则程序会拒绝；等价格真突破这个距离，或突破后回踩确认再挂。
++
++持仓管理（按市场环境动态处理：符合就扩大止盈，不符合就离场/收紧止损）：
++- 止盈越高越好：TP1/TP2 尽量放在更远的真实结构位（尤其趋势周期），不要为了容易触发而收近。TP1 平半仓后，只要趋势结构完好、动能强、价格顺势推进且接近或越过原 TP2，就继续用 modify 把 TP2 往下一个更远的结构目标延伸；回调或跌破 EMA20 期间不要乱拉远。
++- 不符合市场环境时主动离场：出现趋势结构破坏/大周期方向反转（关键高低点失守、通道或均线结构反转、连续反向趋势棒、跌破关键支撑/突破关键阻力）且持仓依据不再成立时，用 close 按当前收盘价主动平仓；也可以用 modify 把止损上移/下移保护到更有利的位置，或用反向平仓触发单防守离场。
++- 移动止损（盈利后慢慢上移，不要过早/过频把赢单砍成小赚）：
++  * 只有浮盈达到 {TRAIL_START_PROFIT_R}R 后才移动止损：浮盈 {TRAIL_START_PROFIT_R}R 时可把止损移到入场价保本；
++  * 之后随浮盈扩大慢慢锁利，始终给现价留至少 {TRAIL_BUFFER_R}R 的回撤缓冲：浮盈 1.0R 时新止损最多锁 0.5R、浮盈 1.5R 时最多锁 1.0R（多单新止损 ≤ 入场价 + (浮盈−{TRAIL_BUFFER_R}R)，空单方向相反）；
++  * 每次移动至少上移 {TRAIL_MIN_STEP_R}R 才值得改，不要每根 K 线挪一点点；不满足门槛/缓冲/步长的 modify 会被程序直接拒绝；
++  * 新止损优先放在最近摆动低/高点之外，但必须符合上面的浮盈门槛与缓冲；只能向盈利方向移动，不能放宽、不能越过现价；
++  * TP1 半仓后程序已把止损移到入场价（若已更有利则保留），之后仍按同样节奏随浮盈继续慢慢上移。
++- 减少无依据的频繁操作：不要因为单根 K 线的小背离、小十字星或轻微停顿就匆忙挂反向平仓单又撤单；没有明确的趋势破坏信号时优先 hold，也禁止用贴着现价的限价平仓单变相“微利保本”。
+ 
+ 开仓规则（仅 place_stop / place_limit，持仓后延伸止盈不重新调整盈亏比）：
+ 1. 必须给 entry、sl、tp1、tp2 四个价。tp1 可以等于 tp2。
+@@ -475,21 +486,54 @@ upper 与 lower 的距离至少要 {MIN_TP1_ATR} 个 ATR（太窄的区间不会
+ 在 reason 里写清楚：你参考了什么，或者为什么没参考。
+ 
+ 只输出一个 JSON，不要任何别的文字：
+-{"action":"上面五选一","side":"buy或sell(下单才填)","entry":数字,"sl":数字,"tp1":数字,"tp2":数字,"upper":当前阻力价,"lower":当前支撑价,"cycle":"当前你判断的周期","reason":"理由"}
+-不下单的动作(hold/cancel)把 entry/sl/tp1/tp2 填 0，但 upper/lower 每根都要给真实价位。
+-modify 时 entry 和 sl 必须填 0，只填要延伸的 tp1 或 tp2 的新价格，未改动的目标填 0。
++{"action":"上面六选一","side":"buy或sell(下单才填)","entry":数字,"sl":数字,"tp1":数字,"tp2":数字,"upper":当前阻力价,"lower":当前支撑价,"cycle":"当前你判断的周期","reason":"理由"}
++不下单的动作(hold/cancel/close)把 entry/sl/tp1/tp2 填 0，但 upper/lower 每根都要给真实价位。
++modify 时 entry 必须填 0；要移动止损就填新的 sl，要延伸止盈就填新的 tp1 / tp2，未改动的字段填 0。
+ """
+ 
+ 
+ def decide_system() -> str:
+     """逐根决策的 system（seed + 规则），周期/参数替换后逐字稳定，可作缓存前缀。"""
+     base, high = C.BASE_TF_LABEL, C.HIGH_TF_LABEL
+-    return _system_with_seed(
+-        DECIDE_SYSTEM.replace("{MIN_TP1_ATR}", f"{C.MIN_TP1_ATR:g}"))
+-
+-
+-CARDS_BLOCK_HEADER = ("【历史案例：按动作相对不动的模拟净差评估，不把整局盈亏归给单步。"
+-                      "旧例贡献未知；各步净差不可相加，也不保证重现。】\n")
++    limit_rule = ("限价单 place_limit 只在震荡区间边缘、出现明确拒绝 K 线（长影/吞没）并按结构放止损时才允许；"
++                  "趋势周期优先突破确认 place_stop；没有清晰信号就 hold。"
++                  if getattr(C, "ENTRY_ALLOW_LIMIT", True) else
++                  "本方案禁止新的限价单 place_limit（程序会直接拒绝）：空仓开新仓只能用 place_stop 突破单；"
++                  "没有清晰信号就 hold。")
++    close_rule = ("仅持仓时可用：按当前 K 线收盘价主动平仓（实盘按市价平掉真实持仓），"
++                  "用于市场环境/结构已经不符合持仓依据时立即离场；平仓后本局结束，不反手开新仓。"
++                  if getattr(C, "AI_CLOSE_ENABLED", True) else
++                  "本方案已禁用主动平仓 close（输出 close 会被程序拒绝）；"
++                  "离场只能用止盈/止损/移动止损/反向平仓触发单或到时间自动出场。")
++    text = (DECIDE_SYSTEM
++            .replace("{MIN_TP1_ATR}", f"{C.MIN_TP1_ATR:g}")
++            .replace("{ENTRY_TREND_MIN_SCORE}", f"{C.ENTRY_TREND_MIN_SCORE:g}")
++            .replace("{ENTRY_MIN_EMA_SLOPE_ATR}", f"{C.ENTRY_MIN_EMA_SLOPE_ATR:g}")
++            .replace("{ENTRY_MIN_EMA_DIST_ATR}", f"{C.ENTRY_MIN_EMA_DIST_ATR:g}")
++            .replace("{ENTRY_STOP_MIN_DIST_ATR}", f"{C.ENTRY_STOP_MIN_DIST_ATR:g}")
++            .replace("{ENTRY_LIMIT_RULE}", limit_rule)
++            .replace("{CLOSE_ACTION_RULE}", close_rule)
++            .replace("{TRAIL_START_PROFIT_R}", f"{C.TRAIL_START_PROFIT_R:g}")
++            .replace("{TRAIL_BUFFER_R}", f"{C.TRAIL_BUFFER_R:g}")
++            .replace("{TRAIL_MIN_STEP_R}", f"{C.TRAIL_MIN_STEP_R:g}")
++            .replace("{PENDING_CANCEL_BARS}", f"{C.PENDING_CANCEL_BARS:g}"))
++    if not getattr(C, "AI_CLOSE_ENABLED", True):
++        text = (text
++                .replace("注意：持仓时可以用 close 按当前收盘价主动平仓（实盘按市价平掉真实持仓），"
++                         "也可以挂反向平仓触发单、移动止损、止盈/止损或到时间自动出场。",
++                         "注意：本方案不能用 close 主动平仓，持仓时靠反向平仓触发单、移动止损、"
++                         "止盈/止损或到时间自动出场。")
++                .replace("用 close 按当前收盘价主动平仓；也可以用 modify 把止损上移/下移保护到更有利的位置，"
++                         "或用反向平仓触发单防守离场。",
++                         "用 modify 把止损上移/下移保护到更有利的位置，或用反向平仓触发单防守离场；"
++                         "本方案不能 close 主动平仓。"))
++    return _system_with_seed(text)
++
++
++CARDS_BLOCK_HEADER = ("【历史案例：按当前行情特征（趋势条件/EMA斜率/距均线/区间位置）挑选的相似结构；"
++                      "按动作相对不动的模拟净差评估，不把整局盈亏归给单步。"
++                      "旧例贡献未知；各步净差不可相加，也不保证重现。"
++                      "重点参考案例的结构、入场时机与止损保护；不要照搬案例价位，也不要因为卡里做多就机械做多，先按当前客观指标过滤。】\n")
+ 
+ 
+ def cards_text_block(cards_text: str) -> str:
+@@ -547,7 +591,8 @@ def build_decide_delta(ctx: pd.DataFrame, state_text: str, min_tp1_pts: float =
+                        extra_repeat: bool = False, pivots_repeat: bool = False,
+                        state_repeat: bool = False,
+                        extra_cleared: bool = False, pivots_cleared: bool = False,
+-                       include_flow: bool = True) -> tuple[str, int | None, int | None]:
++                       include_flow: bool = True,
++                       snapshot_text: str = "") -> tuple[str, int | None, int | None]:
+     """增量决策消息：只发新 K 线/新 H1/状态变化，经验卡和较早走势靠上文。
+ 
+     辅助数据、CVD 波段、持仓状态和上一根完全相同的时候只写“同前”，不再重复发，
+@@ -565,7 +610,6 @@ def build_decide_delta(ctx: pd.DataFrame, state_text: str, min_tp1_pts: float =
+                      f"（当前 ATR≈{fmt_price(atr)}，={C.MIN_TP1_ATR:g} 个 ATR）。不够会被打回重挑。")
+     if h1_txt:
+         parts.append(f"【新收盘的大周期 {high}】\n{h1_txt}")
+-    parts.append(f"【{base} 新增 K 线（最后一条为最新）】\n{bar_txt}")
+     if state_repeat:
+         parts.append("【当前持仓/挂单状态】同前（没有变化）")
+     else:
+@@ -588,13 +632,17 @@ def build_decide_delta(ctx: pd.DataFrame, state_text: str, min_tp1_pts: float =
+                 parts.append(f"【当前周期 {base} 近期波段与 CVD 对照（序号与上文 K 线一致，参考，不是规则）】\n" + pv_txt)
+             elif pivots_cleared:
+                 parts.append("【当前周期近期波段与 CVD 对照】本根没有提供（上一根那份已不适用，不要沿用）")
++    if snapshot_text:
++        parts.append(snapshot_text)
++    parts.append(f"【{base} 新增 K 线（最后一条为最新）】\n{bar_txt}")
+     parts.append("只输出一个 JSON，不要任何别的文字。")
+     return "\n\n".join(parts), new_t, new_h1
+ 
+ 
+ def build_decide_prompt(ctx: pd.DataFrame, state_text: str, cycle: str,
+                         cards_text: str, min_tp1_pts: float = 0.0,
+-                        atr: float = 0.0, extra: str = "", *, include_flow: bool = True) -> tuple[str, str]:
++                        atr: float = 0.0, extra: str = "", *, include_flow: bool = True,
++                        snapshot_text: str = "") -> tuple[str, str]:
+     """每次把全部 seed 资料放进 system，让模型自己判周期。
+     cycle 只用于选经验卡（卡仍按模型上一根报告的周期发）。"""
+     base, high = C.BASE_TF_LABEL, C.HIGH_TF_LABEL
+@@ -617,6 +665,8 @@ def build_decide_prompt(ctx: pd.DataFrame, state_text: str, cycle: str,
+         pv_txt = cvd_pivots_text(ctx, C.CONTEXT_BARS)
+         if pv_txt:
+             parts.append(f"【当前周期 {base} 近期波段与 CVD 对照（序号与下方 K 线一致，参考，不是规则）】\n" + pv_txt)
++    if snapshot_text:
++        parts.append(snapshot_text)
+     parts.append(f"【当前周期 {base}（0=最新）】\n" + bars_to_text(ctx, C.CONTEXT_BARS, include_flow=include_flow))
+     user = "\n\n".join(parts)
+     return system, user
+@@ -625,9 +675,10 @@ def build_decide_prompt(ctx: pd.DataFrame, state_text: str, cycle: str,
+ def state_to_text(state) -> str:
+     if state.position is not None:
+         p = state.position
++        close_note = "；结构破坏可 close 平仓" if getattr(C, "AI_CLOSE_ENABLED", True) else ""
+         text = (f"持仓: {p.side} 入场{fmt_price(p.entry)} 止损{fmt_price(p.sl)} "
+                 f"tp1={fmt_price(p.tp1)} tp2={fmt_price(p.tp2)} "
+-                f"{'(TP1已平半仓，止损已移到入场价保本，只能延伸TP2)' if p.half_closed else '(止损锁定，TP1 平半仓后会自动移到入场价，只能延伸TP1或TP2)'}")
++                f"{'(TP1已平半仓，剩半仓止损可向盈利方向移动，可延伸TP2' + close_note + ')' if p.half_closed else '(止损可向盈利方向移动、不能放宽；TP1 平半仓后会自动移到入场价；可延伸TP1或TP2' + close_note + ')'}")
+         if state.pending is not None and state.pending.side != p.side:
+             o = state.pending
+             text += (f"\n已挂反向平仓单: {o.kind} {o.side} 触发价{fmt_price(o.entry)}"
+diff --git a/tests/test_breakeven_stop.py b/tests/test_breakeven_stop.py
+index c6b5df4..187668a 100644
+--- a/tests/test_breakeven_stop.py
++++ b/tests/test_breakeven_stop.py
+@@ -74,6 +74,44 @@ def test_same_bar_original_stop_still_wins_before_tp1():
+     assert not runner.ep.steps[-1]["extra"]["half_closed"]
+ 
+ 
++def test_ai_moved_stop_survives_tp1_breakeven():
++    """AI 已把止损移到入场价之上（锁利），TP1 保本不能把它倒退回入场价。"""
++
++    class MovedStop(_Decider):
++        def __init__(self):
++            super().__init__()
++            self.moved = False
++
++        def decide(self, ctx, state):
++            if not self.placed:
++                return super().decide(ctx, state)
++            if not self.moved and state.position is not None and not state.position.half_closed:
++                self.moved = True
++                return E.BarDecision("modify", sl=102, reason="止损上移锁利")
++            return E.BarDecision("hold")
++
++    df = pd.DataFrame([(99, 100, 98, 99)] * 2 + [
++        FILL,                       # 成交 @100
++        (100, 104.9, 99, 104.6),    # 收盘 104.6：浮盈 0.92R，AI 把止损移到 102（锁 0.4R≤上限 0.42R）
++        (103, 106, 102.5, 105),     # 冲 TP1=105，低点 102.5 没碰 102
++        (105, 105, 101, 101),       # 回落触发上移后的止损 102
++    ], columns=["open", "high", "low", "close"])
++    df["time"] = df.index * 900
++    df["atr"] = 1.0
++    runner = E.EpisodeRunner(MovedStop(), "move", use_ticks=False)
++    runner.begin(df, 0)
++    for j in range(1, len(df)):
++        if runner.feed(df, j):
++            break
++    mods = [s for s in runner.ep.steps if (s.get("decision") or {}).get("action") == "modify"]
++    assert mods and mods[0]["extra"]["applied"]
++    assert mods[0]["position"]["sl"] == 102
++    assert runner.done and runner.ep.outcome == "止损"
++    assert runner.ep.steps[-1]["extra"]["exit"] == 102
++    assert runner.ep.steps[-1]["extra"]["half_closed"]
++    assert abs(runner.ep.result_R - 0.7) < 1e-9   # 半仓 0.5R + 剩半仓 (102-100)/5*0.5
++
++
+ def test_sell_side_breakeven_after_tp1():
+     """做空方向同样：TP1 后止损移到入场价（上方），下一根反弹到入场价出场。"""
+     class Sell(_Decider):
+diff --git a/tests/test_entry_filter.py b/tests/test_entry_filter.py
+new file mode 100644
+index 0000000..b7d5f1a
+--- /dev/null
++++ b/tests/test_entry_filter.py
+@@ -0,0 +1,196 @@
++"""入场过滤（趋势条件 + EMA20 斜率/距离）、主动平仓 close、客观快照与经验卡结构匹配。"""
++from __future__ import annotations
++
++import pandas as pd
++import pytest
++
++from sim import cards as K, config as C, engine as E, entry_filter, market_setup, prompt as P
++
++
++def _trend_df(n=90, base=3300.0, up=True, step=0.05, accel=0.006, wick=0.4):
++    closes = []
++    for i in range(n):
++        move = step * i + accel * i * i
++        closes.append(base + move if up else base + 5.0 - move)
++    ema = pd.Series(closes).ewm(span=20, adjust=False).mean().tolist()
++    rows = []
++    for i, c in enumerate(closes):
++        prev = closes[i - 1] if i else c
++        rows.append({"time": 1_700_000_000 + i * 900, "open": prev,
++                     "high": max(c, prev) + wick, "low": min(c, prev) - wick,
++                     "close": c, "atr": 1.0, "ema20": ema[i], "tick_volume": 10.0})
++    return pd.DataFrame(rows)
++
++
++class _Decider:
++    def plan(self, warmup):
++        last = float(warmup["close"].iloc[-1])
++        return E.ZonePlan("上涨通道", last + 50, last - 50)
++
++    def decide(self, ctx, state):
++        return E.BarDecision("hold")
++
++
++def _runner(df, j):
++    r = E.EpisodeRunner(_Decider(), "t", use_ticks=False)
++    r.begin(df, j)
++    r._make_ep(j, int(df["time"].iloc[j]), float(df["atr"].iloc[j]))
++    return r
++
++
++def _buy_decision(close):
++    # 入场价比收盘高 0.8 ATR（>0.5 ATR 的突破确认距离），满足入场过滤
++    return E.BarDecision("place_stop", "buy", close + 0.8, close - 2.0,
++                         close + 3.8, close + 5.8, reason="突破")
++
++
++def test_market_setup_trend_six_conditions():
++    up = market_setup.evaluate(_trend_df(up=True))
++    assert up["trend"] == "bull" and up["bull_count"] == 6
++    assert up["ema_slope_atr"] > 0 and up["ema_dist_atr"] > 0
++    down = market_setup.evaluate(_trend_df(up=False))
++    assert down["trend"] == "bear" and down["bear_count"] == 6
++    flat = market_setup.evaluate(_trend_df(step=0, accel=0))
++    assert flat["trend"] == "none"
++    text = market_setup.describe(up, down)
++    assert "当前周期趋势条件" in text and "大周期趋势条件" in text
++    assert "EMA20 最近5根斜率" in text and "20根区间位置" in text
++
++
++def test_entry_filter_requires_trend_slope_and_distance():
++    good = market_setup.evaluate(_trend_df(up=True))
++    assert entry_filter.check(good, "buy") == (True, "")
++    ok, why = entry_filter.check(good, "sell")
++    assert not ok and "趋势条件" in why
++    # 均线走平/贴着均线都不允许
++    assert not entry_filter.check({"bull_count": 5, "ema_slope_atr": 0.1, "ema_dist_atr": 1.0}, "buy")[0]
++    assert not entry_filter.check({"bull_count": 5, "ema_slope_atr": 1.0, "ema_dist_atr": 0.2}, "buy")[0]
++    # 空头镜像
++    assert entry_filter.check({"bear_count": 5, "ema_slope_atr": -1.0, "ema_dist_atr": -1.0}, "sell") == (True, "")
++
++    # 突破单贴脸假突破：入场价距现价不足 0.5 ATR 被拒，够远才通过
++    close, atr = 3300.0, good["atr"]
++    ok, why = entry_filter.check(good, "buy", action="place_stop",
++                                 entry=close + 0.2 * atr, close=close)
++    assert not ok and "距现价" in why
++    assert entry_filter.check(good, "buy", action="place_stop",
++                              entry=close + 0.8 * atr, close=close) == (True, "")
++    # 限价单不走这条突破距离过滤
++    assert entry_filter.check(good, "buy", action="place_limit",
++                              entry=close - 0.2 * atr, close=close) == (True, "")
++
++
++def test_place_limit_can_be_disabled(monkeypatch):
++    good = market_setup.evaluate(_trend_df(up=True))
++    assert entry_filter.check(good, "buy", action="place_limit", entry=3299.0, close=3300.0) == (True, "")
++    monkeypatch.setattr(C, "ENTRY_ALLOW_LIMIT", False)
++    ok, why = entry_filter.check(good, "buy", action="place_limit", entry=3299.0, close=3300.0)
++    assert not ok and "限价单" in why
++    assert entry_filter.check(good, "buy", action="place_stop",
++                              entry=3300.0 + 0.8 * good["atr"], close=3300.0) == (True, "")
++
++
++def test_engine_blocks_entry_failing_filter():
++    df = _trend_df(up=True)
++    j = 80
++    r = _runner(df, j)
++    r.commit_decision(df, j, _buy_decision(float(df["close"].iloc[j])))
++    assert r.state.pending is not None
++    assert "入场过滤拦截" not in r.ep.steps[-1]["decision"]["reason"]
++    assert r.ep.steps[-1]["extra"]["applied"]
++
++    # 下跌趋势里逆势做多 → 被硬性拦截，不挂单，记录原因
++    bad = _trend_df(up=False)
++    r2 = _runner(bad, j)
++    r2.commit_decision(bad, j, _buy_decision(float(bad["close"].iloc[j])))
++    assert r2.state.pending is None
++    step = r2.ep.steps[-1]
++    assert step["extra"]["applied"] is False
++    assert "入场过滤拦截" in step["decision"]["reason"]
++
++
++def test_close_action_closes_position_at_bar_close():
++    df = _trend_df(up=True)
++    j = 80
++    r = _runner(df, j)
++    r.state.position = E.Position("buy", 100.0, 95.0, 110.0, 120.0, initial_risk=5.0)
++    r.state.risk = 5.0
++    close = float(df["close"].iloc[j])
++    r.commit_decision(df, j, E.BarDecision("close", reason="结构破坏离场"))
++    assert r.done and r.ep.outcome == "主动平仓"
++    assert abs(r.ep.result_R - (close - 100.0) / 5.0) < 1e-9
++    assert any((s.get("decision") or {}).get("action") == "close" and s["extra"]["applied"]
++               for s in r.ep.steps)
++    assert r.ep.steps[-1]["decision"]["action"] == "auto_exit"
++    assert r.ep.steps[-1]["extra"]["outcome"] == "主动平仓"
++
++    # 空仓时 close 不生效
++    r2 = _runner(df, j)
++    r2.commit_decision(df, j, E.BarDecision("close"))
++    assert not r2.done and not r2.ep.steps[-1]["extra"]["applied"]
++
++
++def test_prompt_includes_snapshot_and_close_action(monkeypatch):
++    monkeypatch.setattr(P.D, "h1_closed_before", lambda *a, **k: pd.DataFrame())
++    df = _trend_df(up=True)
++    setup = market_setup.evaluate(df)
++    snap = market_setup.describe(setup)
++    system, user = P.build_decide_prompt(df.tail(60), "空仓", "上涨通道", "", snapshot_text=snap)
++    assert "close" in system and "主动平仓" in system and "入场过滤" in system
++    assert "【客观指标" in user and "趋势条件" in user
++    delta, _, _ = P.build_decide_delta(df.tail(60), "空仓", since_time=None,
++                                       snapshot_text=snap)
++    assert "【客观指标" in delta
++
++
++def test_cards_rank_by_structure_setup(monkeypatch):
++    monkeypatch.setattr(K.D, "is_train", lambda *_: True)
++    monkeypatch.setattr(C, "CARDS_PER_SIDE", 1)
++    good_setup = {"ema_dist_atr": 1.2, "ema_slope_atr": 0.9, "pos20": 0.7,
++                  "ret3_atr": 0.3, "trend": "bull"}
++    bad_setup = {"ema_dist_atr": -1.2, "ema_slope_atr": -0.9, "pos20": 0.2,
++                 "ret3_atr": -0.3, "trend": "bear"}
++
++    def card(cid, setup, r):
++        return {"card_id": cid, "cycle": "上涨通道", "fmt": 4,
++                "meta": {"real_time_start": 1000, "end_time": 2000},
++                "market_context": {}, "setup": setup,
++                "result": {"R": r, "outcome": "止盈"},
++                "counterfactual": {"delta_R": r},
++                "decision": {"action": "place_stop", "side": "buy", "entry": 100.0,
++                             "sl": 98.0, "tp1": 103.0, "tp2": 106.0},
++                "bars": "", "h1_bars": "", "bars_struct": "", "h1_struct": "",
++                "reason": "r", "after": "a"}
++    good, bad = card("good", good_setup, 2.0), card("bad", bad_setup, 2.0)
++    monkeypatch.setattr(K, "load_cards", lambda _: [bad, good])
++    picked = K.pick_cards("上涨通道", None, {"symbol": "XAUUSD", "setup": good_setup})
++    assert picked == [good]
++
++    # 旧卡没有 setup 字段时从最近 20 根 K 线反推结构特征参与匹配
++    bars_up = ";".join(f"{100+i},{101.2+i},{99.4+i},{100.5+i},{99.8+i},10"
++                       for i in range(20))
++    legacy = {"card_id": "legacy", "cycle": "上涨通道", "fmt": 2,
++              "meta": {"real_time_start": 1000, "end_time": 2000},
++              "market_context": {}, "result": {"R": 2.0, "outcome": "止盈"},
++              "decision": {"action": "place_stop", "side": "buy", "entry": 120.0,
++                           "sl": 115.0, "tp1": 130.0, "tp2": 135.0},
++              "bars": bars_up, "h1_bars": "", "bars_struct": "", "h1_struct": "",
++              "reason": "r", "after": "a"}
++    feat = market_setup.features_from_bars_text(bars_up)
++    assert feat["ema_dist_atr"] > 0 and feat["ema_slope_atr"] > 0
++    monkeypatch.setattr(K, "load_cards", lambda _: [legacy, good])
++    picked2 = K.pick_cards("上涨通道", None, {"symbol": "XAUUSD", "setup": feat})
++    assert legacy in picked2 or good in picked2
++
++
++def test_close_action_can_be_disabled(monkeypatch):
++    df = _trend_df(up=True)
++    j = 80
++    r = _runner(df, j)
++    r.state.position = E.Position("buy", 100.0, 95.0, 110.0, 120.0, initial_risk=5.0)
++    r.state.risk = 5.0
++    monkeypatch.setattr(C, "AI_CLOSE_ENABLED", False)
++    r.commit_decision(df, j, E.BarDecision("close", reason="结构破坏离场"))
++    assert not r.done and r.state.position is not None
++    step = r.ep.steps[-1]
++    assert step["extra"]["applied"] is False and "已禁用主动平仓" in step["decision"]["reason"]
+diff --git a/tests/test_execution_review.py b/tests/test_execution_review.py
+index ff2c56a..928d819 100644
+--- a/tests/test_execution_review.py
++++ b/tests/test_execution_review.py
+@@ -46,14 +46,16 @@ class ExecutionReviewTests(unittest.TestCase):
+         self.assertEqual(step['decision']['market_context'], {'delta': 10})
+         self.assertEqual(step['extra']['counterfactual']['delta_R'], ep.net_R)
+ 
+-    def test_stop_only_is_rejected_without_review(self):
+-        ep = replay([place(), E.BarDecision('modify', sl=96)],
+-                    [(99, 101, 98, 100), (100, 102, 99, 101), (101, 102, 95.5, 101)])
+-        self.assertEqual(ep.net_R, .2)
++    def test_stop_only_modify_is_applied_and_reviewed(self):
++        # 修改发生在收盘 103（浮盈 0.6R），止损 95→97（锁 -0.6R，上移 0.4R，满足移动止损节奏）
++        ep = replay([place(), E.BarDecision('modify', sl=97)],
++                    [(99, 101, 98, 100), (100, 104, 99, 103), (101, 102, 95.5, 101)])
++        self.assertEqual(ep.outcome, '止损')
++        self.assertAlmostEqual(ep.net_R, -.6)          # 止损上移到 97，下一根低点 95.5 触发
+         step = ep.steps[3]
+-        self.assertEqual(step['position']['sl'], 95)
+-        self.assertFalse(step['extra']['applied'])
+-        self.assertNotIn('counterfactual', step['extra'])
++        self.assertEqual(step['position']['sl'], 97)
++        self.assertTrue(step['extra']['applied'])
++        self.assertEqual(step['extra']['counterfactual']['changes'], {'sl': [95, 97]})
+ 
+     def test_modify_without_future_intervention(self):
+         ep = replay([place(), E.BarDecision('modify', tp2=110)],
+@@ -65,7 +67,7 @@ class ExecutionReviewTests(unittest.TestCase):
+         self.assertAlmostEqual(mod['delta_R'], 0)
+ 
+     def test_modify_preserves_initial_risk_for_tp1(self):
+-        ep = replay([place(), E.BarDecision('modify', sl=96, tp1=107)],
++        ep = replay([place(), E.BarDecision('modify', tp1=107)],
+                     [(99, 101, 98, 100), (100, 102, 99, 101), (101, 106, 99, 105),
+                      (105, 105, 95.5, 99)])
+         self.assertAlmostEqual(ep.gross_R, -.2)
+@@ -81,7 +83,7 @@ class ExecutionReviewTests(unittest.TestCase):
+             p = E.Position(side, 100, sl, 100+sign*5, 100+sign*7)
+             st = E.EpisodeState(position=p, risk=5)
+             def move(a, b):
+-                E._apply_decision(E.BarDecision('modify', sl=100, tp1=a, tp2=b), st)
++                E._apply_decision(E.BarDecision('modify', tp1=a, tp2=b), st)
+                 self.assertEqual((p.sl, st.risk), (sl, 5))
+             move(100+sign*9, 100+sign*11)
+             expected = (100+sign*9, 100+sign*11)
+@@ -90,6 +92,56 @@ class ExecutionReviewTests(unittest.TestCase):
+                 move(*targets)
+                 self.assertEqual((p.tp1, p.tp2), expected)
+ 
++    def test_stop_can_only_tighten_and_never_cross_price(self):
++        for side, sign in [('buy', 1), ('sell', -1)]:
++            p = E.Position(side, 100, 100 - sign * 5, 100 + sign * 5, 100 + sign * 7)
++            st = E.EpisodeState(position=p, risk=5)
++            # 放宽（往不利方向）被拒
++            dec = E.BarDecision('modify', sl=100 - sign * 6)
++            E._apply_decision(dec, st, ref_price=100 + sign * 2)
++            self.assertEqual(p.sl, 100 - sign * 5)
++            self.assertEqual(dec.sl, 0)
++            self.assertIn('只能向盈利方向移动', dec.reason)
++            # 越过现价被拒（买入止损放到现价上方 / 卖出止损放到现价下方）
++            dec = E.BarDecision('modify', sl=100 + sign * 2.5)
++            E._apply_decision(dec, st, ref_price=100 + sign * 2)
++            self.assertEqual(p.sl, 100 - sign * 5)
++            self.assertEqual(dec.sl, 0)
++            self.assertIn('不能越过现价', dec.reason)
++            # 向盈利方向收紧成功（买入上移 / 卖出下移）：需要浮盈≥0.5R、留0.5R缓冲、步长≥0.25R
++            dec = E.BarDecision('modify', sl=100 - sign * 1)
++            E._apply_decision(dec, st, ref_price=100 + sign * 4)   # 浮盈 0.8R，最多锁 0.3R
++            self.assertEqual(p.sl, 100 - sign * 1)
++            self.assertEqual(dec.sl, 100 - sign * 1)
++            self.assertEqual(st.risk, 5)             # 初始风险分母不变
++
++    def test_trailing_stop_only_moves_slowly_when_in_profit(self):
++        p = E.Position('buy', 100.0, 95.0, 106.0, 110.0, initial_risk=5.0)
++        st = E.EpisodeState(position=p, risk=5.0)
++        # 浮盈 0.3R：允许移动但浮盈不足 0.5R → 拒绝
++        dec = E.BarDecision('modify', sl=99.0)
++        E._apply_decision(dec, st, ref_price=101.5)
++        self.assertEqual(p.sl, 95.0)
++        self.assertIn('浮盈', dec.reason)
++        # 浮盈 1.0R（现价 105）：新止损最多锁 0.5R（102.5），104.5 太贪被拒
++        dec = E.BarDecision('modify', sl=104.5)
++        E._apply_decision(dec, st, ref_price=105.0)
++        self.assertEqual(p.sl, 95.0)
++        self.assertIn('超过上限', dec.reason)
++        # 浮盈 1.0R 时锁 0.5R（102.5）→ 允许
++        dec = E.BarDecision('modify', sl=102.5)
++        E._apply_decision(dec, st, ref_price=105.0)
++        self.assertEqual(p.sl, 102.5)
++        # 浮盈涨到 1.5R（现价 107.5）：每次至少上移 0.25R，103.0（+0.1R）被拒
++        dec = E.BarDecision('modify', sl=103.0)
++        E._apply_decision(dec, st, ref_price=107.5)
++        self.assertEqual(p.sl, 102.5)
++        self.assertIn('每次移动至少', dec.reason)
++        # 上移到 104.0（+0.3R，锁 0.8R ≤ 1.0R 上限）→ 允许
++        dec = E.BarDecision('modify', sl=104.0)
++        E._apply_decision(dec, st, ref_price=107.5)
++        self.assertEqual(p.sl, 104.0)
++
+     def test_only_tp2_can_move_after_half_exit(self):
+         ep = replay([place(), E.BarDecision('modify', sl=100, tp1=106, tp2=110)],
+                     [(99, 101, 98, 100), (100, 106, 99, 105), (105, 108, 101, 107),
+diff --git a/tests/test_feishu_notifications.py b/tests/test_feishu_notifications.py
+index 2a710cb..64288d4 100644
+--- a/tests/test_feishu_notifications.py
++++ b/tests/test_feishu_notifications.py
+@@ -45,6 +45,11 @@ def make_df(ohlc_list):
+ 
+ 
+ class FeishuNotificationTests(unittest.TestCase):
++    def setUp(self):
++        self._entry_filter = patch.object(E.C, "ENTRY_FILTER_ENABLED", False)
++        self._entry_filter.start()
++        self.addCleanup(self._entry_filter.stop)
++
+     def _run_bar_and_notify(self, eng, df, j, sent):
+         prev_order = dataclasses.replace(eng.runner.state.pending) if eng.runner.state.pending else None
+         prev_pos = dataclasses.replace(eng.runner.state.position) if eng.runner.state.position else None
+diff --git a/tests/test_intrabar_settlement.py b/tests/test_intrabar_settlement.py
+index 1594f19..25be6d6 100644
+--- a/tests/test_intrabar_settlement.py
++++ b/tests/test_intrabar_settlement.py
+@@ -23,6 +23,7 @@ def make_bar(t, o=99.0, h=100.0, l=98.0, c=99.0):
+ 
+ @pytest.fixture
+ def env(tmp_path, monkeypatch):
++    monkeypatch.setattr(C, 'ENTRY_FILTER_ENABLED', False)   # 聚焦盘中结算逻辑，不走入场过滤
+     monkeypatch.setattr(live, 'LIVE_EP_DIR', tmp_path / 'episodes')
+     monkeypatch.setattr(live, 'LIVE_CARDS_DIR', tmp_path / 'live_cards')
+     monkeypatch.setattr(C, 'CARDS_DIR', tmp_path / 'cards')
+diff --git a/tests/test_live_checkpoint.py b/tests/test_live_checkpoint.py
+index a8f2353..f5720ac 100644
+--- a/tests/test_live_checkpoint.py
++++ b/tests/test_live_checkpoint.py
+@@ -10,6 +10,7 @@ from web import live
+ 
+ @pytest.fixture
+ def market(tmp_path, monkeypatch):
++    monkeypatch.setattr(C, 'ENTRY_FILTER_ENABLED', False)   # 合成行情不满足入场过滤
+     monkeypatch.setattr(live, 'LIVE_EP_DIR', tmp_path / 'episodes')
+     monkeypatch.setattr(live, 'LIVE_CARDS_DIR', tmp_path / 'live_cards')
+     monkeypatch.setattr(C, 'CARDS_DIR', tmp_path / 'cards')
+diff --git a/tests/test_market_isolation.py b/tests/test_market_isolation.py
+index 18eefb0..39d14dc 100644
+--- a/tests/test_market_isolation.py
++++ b/tests/test_market_isolation.py
+@@ -12,6 +12,7 @@ from web import live, live_checkpoint
+ 
+ @pytest.fixture
+ def make(tmp_path, monkeypatch):
++    monkeypatch.setattr(C, 'ENTRY_FILTER_ENABLED', False)   # 合成行情不满足入场过滤
+     monkeypatch.setattr(live, 'LIVE_EP_DIR', tmp_path / 'episodes')
+     monkeypatch.setattr(live, 'LIVE_CARDS_DIR', tmp_path / 'cards')
+     # 周期上下文与 H1 钩子现在是线程内独立的，不再需要在这里兜全局值
+diff --git a/tests/test_mt5_trade.py b/tests/test_mt5_trade.py
+index c09cf51..3f60176 100644
+--- a/tests/test_mt5_trade.py
++++ b/tests/test_mt5_trade.py
+@@ -426,6 +426,31 @@ class MT5TradeTests(unittest.TestCase):
+         sl, tp, _ = mt5_trade.fit_stops("sell", 2000.0, 2000.05, 1999.9, 0.2, 2)
+         self.assertEqual((sl, tp), (2000.21, 1999.79))
+ 
++    def test_fit_position_stops_uses_bid_for_buy_and_ask_for_sell(self):
++        # 默认行情 bid=2000.0 / ask=2000.2，stops_level 20×0.01=0.2
++        # 多头持仓止损按 bid 校验：1999.95 距 bid 太近 → 推到 1999.79
++        self.assertEqual(mt5_trade.fit_position_stops("XAUUSD", "buy", 1999.95, 2010.0)[:2],
++                         (1999.79, 2010.0))
++        self.assertEqual(mt5_trade.fit_position_stops("XAUUSD", "buy", 1999.5, 2010.0)[:2],
++                         (1999.5, 2010.0))
++        # 空头持仓止损按 ask 校验：2000.25 距 ask 太近 → 推到 2000.41
++        self.assertEqual(mt5_trade.fit_position_stops("XAUUSD", "sell", 2000.25, 1990.0)[:2],
++                         (2000.41, 1990.0))
++        # 买卖价差拉大：fit_market_stops（开仓用 ask）和 fit_position_stops（持仓用 bid）给出不同结果
++        self.fake.ticks["XAUUSD"] = SimpleNamespace(bid=100.0, ask=100.10)
++        self.assertEqual(mt5_trade.fit_position_stops("XAUUSD", "buy", 99.95, 105.0)[:2],
++                         (99.79, 105.0))
++        # 用持仓口径推出来的止损必须能通过 modify_order 的本地校验
++        opened = mt5_trade.open_market("XAUUSD", "buy", 0.01, 99.0, 105.0,
++                                       "SET 15m XAUUSD", 770333)
++        self.assertTrue(opened["ok"], opened)
++        ticket = opened["ticket"]
++        self.fake.ticks["XAUUSD"] = SimpleNamespace(bid=100.0, ask=100.10)
++        # 该品种最小距离 0.2（point .01 * 20）；99.95 会被拒，fit 后 99.79 应通过
++        self.assertEqual(mt5_trade.fit_position_stops("XAUUSD", "buy", 99.95, 105.0)[0], 99.79)
++        mod = mt5_trade.modify_order(ticket, sl=99.79, tp=105.0)
++        self.assertTrue(mod["ok"], mod)
++
+     def test_fit_stops_lets_pending_and_market_orders_place(self):
+         # AI 给的止损只离入场价 0.17（小于 stops_level 的 0.2）：原样发会被拒
+         res = mt5_trade.place_pending("XAUUSD", "stop", "buy", 2010.0, 2009.83, 2020.0,
+diff --git a/tests/test_pending_expiry.py b/tests/test_pending_expiry.py
+new file mode 100644
+index 0000000..6e9d81a
+--- /dev/null
++++ b/tests/test_pending_expiry.py
+@@ -0,0 +1,84 @@
++"""空仓开仓挂单超过 PENDING_CANCEL_BARS 根 K 线未触发自动撤单。"""
++from __future__ import annotations
++
++import pandas as pd
++
++from sim import config as C, engine as E
++
++
++def _df(n=20, price=99.0):
++    rows = []
++    for i in range(n):
++        rows.append({"time": 1_700_000_000 + i * 900, "open": price - 1, "high": price + 1,
++                     "low": price - 1, "close": price, "atr": 1.0,
++                     "ema20": price, "tick_volume": 10.0})
++    return pd.DataFrame(rows)
++
++
++class _Decider:
++    def __init__(self, first):
++        self.first = first
++        self.calls = 0
++
++    def plan(self, warmup):
++        return E.ZonePlan("震荡区间", 100.0, 99.0)
++
++    def decide(self, ctx, state):
++        self.calls += 1
++        if self.calls == 1:
++            return self.first
++        return E.BarDecision("hold")
++
++
++def test_pending_expires_after_eight_unfilled_bars(monkeypatch):
++    monkeypatch.setattr(C, "ENTRY_FILTER_ENABLED", False)
++    df = _df()
++    dec = _Decider(E.BarDecision("place_stop", "buy", 110.0, 105.0, 115.0, 120.0))
++    r = E.EpisodeRunner(dec, "exp", use_ticks=False)
++    r.begin(df, 0)
++    for j in range(1, 9):                 # 第 1 根挂单，随后 7 根未触发（age=7）
++        r.feed(df, j)
++    assert r.state.pending is not None
++    assert not any(s.get("event") == "expire" for s in r.ep.steps)
++    r.feed(df, 9)                          # 第 8 根仍未触发 -> 自动撤单
++    assert r.state.pending is None
++    exp = [s for s in r.ep.steps if s.get("event") == "expire"]
++    assert len(exp) == 1 and exp[0]["bar_index"] == 9 and exp[0]["n"] == C.PENDING_CANCEL_BARS
++
++
++def test_replace_pending_resets_age(monkeypatch):
++    monkeypatch.setattr(C, "ENTRY_FILTER_ENABLED", False)
++    df = _df()
++    dec = _Decider(E.BarDecision("place_stop", "buy", 110.0, 105.0, 115.0, 120.0))
++    r = E.EpisodeRunner(dec, "exp2", use_ticks=False)
++    r.begin(df, 0)
++    for j in range(1, 6):
++        r.feed(df, j)
++    # 第 6 根换成更远的挂单：年龄从这根重新算
++    r.commit_decision(df, 5, E.BarDecision("place_stop", "buy", 112.0, 107.0, 118.0, 122.0),
++                      manual=True)
++    for j in range(6, 13):                 # 新挂单后又过了 7 根，还没到 8 根
++        r.feed(df, j)
++    assert r.state.pending is not None and r.state.pending.entry == 112.0
++    r.feed(df, 13)                         # 第 8 根仍未触发 -> 撤单
++    assert r.state.pending is None
++    assert any(s.get("event") == "expire" and s.get("bar_index") == 13 for s in r.ep.steps)
++
++
++def test_reverse_exit_order_is_not_expired_while_holding(monkeypatch):
++    """持仓期间的反向平仓触发单不属于“空仓开仓挂单”，不按 8 根自动撤。"""
++    monkeypatch.setattr(C, "ENTRY_FILTER_ENABLED", False)
++    df = _df()
++    dec = _Decider(E.BarDecision("place_stop", "sell", 80.0, 0.0, 0.0, 0.0))  # 持仓后转反向平仓单
++    r = E.EpisodeRunner(dec, "exp3", use_ticks=False)
++    r.begin(df, 0)
++    r._make_ep(1, int(df["time"].iloc[1]), 1.0)
++    r.engaged = True
++    r.state.position = E.Position("buy", 100.0, 90.0, 120.0, 130.0, initial_risk=10.0)
++    r.state.risk = 10.0
++    r.commit_decision(df, 1, dec.first)
++    assert r.state.pending is not None and r.state.pending.side == "sell"
++    for j in range(2, 12):
++        r.feed(df, j)
++    assert r.state.pending is not None       # 超过 8 根也保留
++    assert not any(s.get("event") == "expire" for s in r.ep.steps)
+diff --git a/tests/test_trading_bridge.py b/tests/test_trading_bridge.py
+index 3837e63..208f9f7 100644
+--- a/tests/test_trading_bridge.py
++++ b/tests/test_trading_bridge.py
+@@ -13,7 +13,7 @@ import pytest
+ 
+ from sim.engine import EpisodeState, Order, Position
+ from web import trading_bridge
+-from web.mt5_trade import fit_stops
++from web.mt5_trade import fit_stops, _snap_stop_to_legal
+ 
+ 
+ class FakeTrade:
+@@ -62,6 +62,16 @@ class FakeTrade:
+         return fit_stops(side, ref, sl, tp,
+                          spec["stops_level"] * spec["point"], spec["digits"])
+ 
++    def fit_position_stops(self, symbol, side, sl, tp):
++        if self.bid is None or self.ask is None:
++            return sl, tp, []
++        spec = self.symbol_spec(symbol)
++        buy = side == "buy"
++        ref = self.bid if buy else self.ask
++        dist = spec["stops_level"] * spec["point"]
++        return (_snap_stop_to_legal(float(sl or 0), ref, buy, dist, spec["digits"]),
++                _snap_stop_to_legal(float(tp or 0), ref, not buy, dist, spec["digits"]), [])
++
+     def calc_volume(self, symbol, sl_distance, risk_money):
+         self.calls.append(("calc_volume", symbol, sl_distance, risk_money))
+         return {"volume": self.volume, "risk_money": risk_money,
+@@ -320,6 +330,24 @@ def test_position_stops_too_close_to_market_are_widened(env):
+     assert not any(c[0] in ("modify_order", "open_market") for c in env.fake.calls)
+ 
+ 
++def test_position_modify_stops_level_fits_against_bid_ask_by_side(env):
++    """持仓改止损：买单按 bid、卖单按 ask 校验 stops_level（和 modify_order 一致）。
++
++    买卖价差 > 最小步长时，若仍用开仓的 ask/bid 反着算，推出来的止损改单时依然会被拒。
++    """
++    env.fake.bid, env.fake.ask = 100.0, 100.10
++    pos = _position(side="buy", entry=99.0, sl=98.0, tp2=105.0)
++    env.engine.runner.state.position = pos
++    env.bridge.sync()                       # 开仓
++    env.fake.calls.clear()
++    pos.sl = 99.95                          # 距 bid 100.0 只有 0.05 < 0.2（stops_level）
++    env.bridge.sync()
++    mods = [c for c in env.fake.calls if c[0] == "modify_order"]
++    assert len(mods) == 1
++    assert mods[0][3] == 99.79              # bid 100.0 - 0.2 - 0.01，而不是 ask 口径的 99.89
++    assert env.bridge.snapshot()["position"]["sl"] == 99.79
++
++
+ def test_rejected_pending_is_not_remembered(env):
+     env.fake.fail.add("place_pending")
+     env.engine.runner.state.pending = _order()
+@@ -416,6 +444,29 @@ def test_modify_stops_level_failure_backs_off_and_logs_once(env, caplog):
+     assert len(notes) == 1
+ 
+ 
++def test_position_modify_stops_level_failure_backs_off(env, caplog):
++    """持仓新止损离现价太近被拒：保留券商原止损，退避期内不重复改单、提示只记一次。"""
++    env.fake.bid, env.fake.ask = 3610.0, 3610.2
++    pos = _position(side="buy", entry=3600.0, sl=3580.0, tp2=3680.0)
++    env.engine.runner.state.position = pos
++    env.bridge.sync()
++    env.fake.calls.clear()
++    env.fake.modify_error = ("持仓买入单止损 3609.79 距参考价 3610.00 仅 0.21，"
++                             "小于 stops_level 要求的 0.5")
++    pos.sl = 3609.95                     # 收紧到贴近现价的位置
++    with caplog.at_level(logging.INFO, logger="web.trading_bridge"):
++        env.bridge.sync()
++        env.fake.modify_error = ("持仓买入单止损 3609.79 距参考价 3610.05 仅 0.26，"
++                                 "小于 stops_level 要求的 0.5")
++        env.bridge.sync()
++        env.bridge.sync()
++    mods = [c for c in env.fake.calls if c[0] == "modify_order"]
++    assert len(mods) == 1
++    assert env.bridge.snapshot()["position"]["sl"] == 3580.0
++    notes = [r for r in caplog.records if "持仓改单失败" in r.getMessage()]
++    assert len(notes) == 1
++
++
+ def test_say_once_ignores_changing_prices(env, caplog):
+     with caplog.at_level(logging.INFO, logger="web.trading_bridge"):
+         env.bridge._say_once("挂单暂不能下（买入突破单入场价 60.42 需高于现价卖价 60.69 至少 0.5（stops_level））")
+diff --git a/tools/backtest_ai.py b/tools/backtest_ai.py
+new file mode 100644
+index 0000000..c355e0e
+--- /dev/null
++++ b/tools/backtest_ai.py
+@@ -0,0 +1,244 @@
++"""用当前引擎 + 当前提示词/入场过滤规则跑真 AI 回测（XAUUSD，主周期取 config 默认 15m）。
++
++和实盘共用同一个 EpisodeRunner、AIDecider、经验卡、趋势快照、入场过滤、移动止损、close 动作，
++所以这里跑出来的结果就是当前规则的直接反映。
++
++用法：
++  python tools/backtest_ai.py --dry-run              # 只检查数据和开局点，不调用模型
++  python tools/backtest_ai.py --n 5 --seed 42        # 跑 5 局并落盘到 episodes/
++  python tools/backtest_ai.py --n 5 --no-filter      # A/B：关闭程序硬性入场过滤（旧行为）
++  python tools/backtest_ai.py --n 3 --no-cards       # A/B：不发经验卡
++  python tools/backtest_ai.py --n 1 --start-index 5000 --no-save
++
++注意：真 AI 回测会调用模型接口并消耗 token（每局多根 K 线 ≈ 十几次到几十次调用），
++先用 --dry-run / --n 3 小样本试跑。假 AI 基准见 python -m sim.dummy_decider（不走提示词）。
++"""
++from __future__ import annotations
++
++import argparse
++import collections
++import json
++import random
++import sys
++import time
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parent.parent
++if str(ROOT) not in sys.path:
++    sys.path.insert(0, str(ROOT))
++
++from sim import config as C, data as D, labels as LAB, llm, store
++from sim import cards as CARDS
++from sim.ai_decider import AIDecider
++from sim.engine import pick_start, run_episode
++
++
++def _summarize(results: list[dict]) -> dict:
++    outcomes = collections.Counter(r["outcome"] for r in results)
++    resolved = [r for r in results if r["R"] is not None]
++    rs = [r["R"] for r in resolved]
++    wins = [x for x in rs if x > 0]
++    losses = [x for x in rs if x < 0]
++    metrics = {
++        "episodes": len(results), "resolved": len(rs),
++        "wins": len(wins), "losses": len(losses),
++        "win_rate": round(len(wins) / len(rs), 4) if rs else None,
++        "mean_R": round(sum(rs) / len(rs), 4) if rs else None,
++        "total_R": round(sum(rs), 4) if rs else 0.0,
++        "avg_win": round(sum(wins) / len(wins), 4) if wins else None,
++        "avg_loss": round(sum(losses) / len(losses), 4) if losses else None,
++        "payoff": round((sum(wins) / len(wins)) / abs(sum(losses) / len(losses)), 4)
++                  if wins and losses else None,
++        "profit_factor": round(sum(wins) / abs(sum(losses)), 4) if losses else None,
++        "best": round(max(rs), 4) if rs else None,
++        "worst": round(min(rs), 4) if rs else None,
++        "avg_calls": round(sum(r["calls"] for r in results) / len(results), 1) if results else 0,
++        "outcomes": dict(outcomes),
++    }
++    print("\n===== 汇总 =====")
++    print(f"总 {len(results)} 局，有结果 {len(rs)} 局；结局分布：")
++    for name, n in outcomes.most_common():
++        print(f"  {name}: {n}")
++    if rs:
++        gw, gl = sum(wins), sum(losses)
++        print(f"胜率(按R>0): {len(wins)}/{len(rs)} = {len(wins)/len(rs):.1%}"
++              f"  平均R: {sum(rs)/len(rs):+.3f}  总R: {sum(rs):+.2f}")
++        if wins and losses:
++            print(f"平均盈利: {gw/len(wins):+.3f}R  平均亏损: {gl/len(losses):+.3f}R"
++                  f"  盈亏比: {(gw/len(wins))/abs(gl/len(losses)):.2f}"
++                  f"  盈利因子: {gw/abs(gl):.2f}")
++        print(f"最好: {max(rs):+.2f}R  最差: {min(rs):+.2f}R")
++    tp = sum(1 for r in results if r.get("tb") == "tp")
++    sl = sum(1 for r in results if r.get("tb") == "sl")
++    tm = sum(1 for r in results if r.get("tb") == "time")
++    if tp + sl + tm:
++        print(f"三重障碍标签：TP1先到 {tp} / 止损先到 {sl} / 时间到期 {tm}")
++    print(f"总调用 {sum(r['calls'] for r in results)} 次，"
++          f"prompt tokens {sum(r['prompt'] for r in results):,}，"
++          f"completion tokens {sum(r['completion'] for r in results):,}")
++    return metrics
++
++
++def main(argv=None) -> int:
++    ap = argparse.ArgumentParser(description="当前规则下的真 AI 回测（XAUUSD M15/H1）")
++    ap.add_argument("--n", type=int, default=1, help="跑多少局（默认 1）")
++    ap.add_argument("--seed", type=int, default=42, help="随机种子（默认 42）")
++    ap.add_argument("--start-index", type=int, default=None, help="指定开局 K 线下标（仅单局 --n 1 使用）")
++    ap.add_argument("--scheme", default="custom", help="方案名称（写入 meta/summary，便于排名）")
++    ap.add_argument("--out-dir", default=None, help="结果输出目录（默认 episodes/；实验方案放到 experiments/results/<方案>/）")
++    ap.add_argument("--no-cards", action="store_true", help="不发经验卡")
++    ap.add_argument("--no-filter", action="store_true", help="关闭程序硬性入场过滤（A/B 旧行为）")
++    ap.add_argument("--no-limit", action="store_true", help="禁止新的限价单 place_limit（只允许突破单）")
++    ap.add_argument("--no-close", action="store_true", help="禁用 AI 主动平仓 close（只靠止盈/止损/移动止损/反向单出场）")
++    ap.add_argument("--no-save", action="store_true", help="不写 episodes/ 和 CSV")
++    ap.add_argument("--write-cards", action="store_true", help="把回测产生的新经验卡写回卡库（默认不写）")
++    ap.add_argument("--min-tp1-atr", type=float, default=None, help="覆盖 C.MIN_TP1_ATR（A/B 参数用）")
++    ap.add_argument("--cards-per-side", type=int, default=None, help="覆盖 C.CARDS_PER_SIDE")
++    ap.add_argument("--trend-min-score", type=int, default=None, help="覆盖 C.ENTRY_TREND_MIN_SCORE")
++    ap.add_argument("--ema-slope-min", type=float, default=None, help="覆盖 C.ENTRY_MIN_EMA_SLOPE_ATR")
++    ap.add_argument("--ema-dist-min", type=float, default=None, help="覆盖 C.ENTRY_MIN_EMA_DIST_ATR")
++    ap.add_argument("--stop-min-dist", type=float, default=None, help="覆盖 C.ENTRY_STOP_MIN_DIST_ATR")
++    ap.add_argument("--trail-start", type=float, default=None, help="覆盖 C.TRAIL_START_PROFIT_R")
++    ap.add_argument("--trail-buffer", type=float, default=None, help="覆盖 C.TRAIL_BUFFER_R")
++    ap.add_argument("--trail-step", type=float, default=None, help="覆盖 C.TRAIL_MIN_STEP_R")
++    ap.add_argument("--pending-cancel-bars", type=int, default=None, help="覆盖 C.PENDING_CANCEL_BARS")
++    ap.add_argument("--dry-run", action="store_true", help="只检查数据/开局点，不调用模型")
++    args = ap.parse_args(argv)
++
++    if args.no_filter:
++        C.ENTRY_FILTER_ENABLED = False
++    if args.no_limit:
++        C.ENTRY_ALLOW_LIMIT = False
++    if args.no_close:
++        C.AI_CLOSE_ENABLED = False
++    for name, attr in (("min_tp1_atr", "MIN_TP1_ATR"), ("cards_per_side", "CARDS_PER_SIDE"),
++                       ("trend_min_score", "ENTRY_TREND_MIN_SCORE"),
++                       ("ema_slope_min", "ENTRY_MIN_EMA_SLOPE_ATR"),
++                       ("ema_dist_min", "ENTRY_MIN_EMA_DIST_ATR"),
++                       ("stop_min_dist", "ENTRY_STOP_MIN_DIST_ATR"),
++                       ("trail_start", "TRAIL_START_PROFIT_R"),
++                       ("trail_buffer", "TRAIL_BUFFER_R"),
++                       ("trail_step", "TRAIL_MIN_STEP_R"),
++                       ("pending_cancel_bars", "PENDING_CANCEL_BARS")):
++        value = getattr(args, name)
++        if value is not None:
++            setattr(C, attr, value)
++    if args.out_dir:
++        out = Path(args.out_dir)
++        out.mkdir(parents=True, exist_ok=True)
++        C.EPISODES_DIR = out
++        C.EPISODES_CSV = out / "episodes.csv"
++
++    df = D.load_m15()
++    print(f"数据: {len(df)} 根 {C.BASE_TF_LABEL} K 线，"
++          f"{int(df['time'].iloc[0])} ~ {int(df['time'].iloc[-1])}（{C.M15_PATH}）")
++    print(f"方案: {args.scheme}  输出: {args.out_dir or C.EPISODES_DIR}")
++    print(f"规则: 入场过滤={'关' if not C.ENTRY_FILTER_ENABLED else '开'}"
++          f"（趋势≥{C.ENTRY_TREND_MIN_SCORE}/6, EMA斜率≥{C.ENTRY_MIN_EMA_SLOPE_ATR}ATR,"
++          f" 距EMA≥{C.ENTRY_MIN_EMA_DIST_ATR}ATR, 突破距收盘≥{C.ENTRY_STOP_MIN_DIST_ATR}ATR)"
++          f"  限价单={'允许' if getattr(C, 'ENTRY_ALLOW_LIMIT', True) else '禁用'}"
++          f"  close={'允许' if getattr(C, 'AI_CLOSE_ENABLED', True) else '禁用'}"
++          f"  移动止损(浮盈≥{C.TRAIL_START_PROFIT_R:g}R/缓冲{C.TRAIL_BUFFER_R:g}R/步长{C.TRAIL_MIN_STEP_R:g}R)"
++          f"  挂单超时={C.PENDING_CANCEL_BARS}根"
++          f"  MIN_TP1_ATR={C.MIN_TP1_ATR:g}  卡={'不发' if args.no_cards else f'每侧{C.CARDS_PER_SIDE}张'}"
++          f"  模型={llm._model()}@{llm._base()}")
++    if args.start_index is not None and args.n != 1:
++        ap.error("--start-index 只能配合 --n 1 使用")
++
++    rng = random.Random(args.seed)
++    if args.dry_run:
++        for k in range(max(1, args.n)):
++            i0 = args.start_index if args.start_index is not None else pick_start(df, rng, train_only=True)
++            t = int(df["time"].iloc[i0])
++            print(f"  第{k+1}局开局 index={i0} time={t} close={float(df['close'].iloc[i0]):.2f}")
++        print("dry-run 完成，未调用模型。")
++        return 0
++
++    store.ensure_dirs()
++    results = []
++    t0 = time.time()
++    for k in range(args.n):
++        rng_k = random.Random(args.seed + k)
++        i0 = args.start_index if args.start_index is not None else pick_start(df, rng_k, train_only=True)
++        # 每局独立 AI（独立上下文/对话/用量统计）；经验卡按开局时间排重
++        around_time = int(df["time"].iloc[i0])
++        provider = None if args.no_cards else CARDS.make_provider()
++        ai = AIDecider(card_provider=provider, around_time=around_time)
++        ai.symbol = "XAUUSD"
++        ai.interval = C.BASE_TF_LABEL
++        episode_id = store.next_episode_id()
++        print(f"\n[{k+1}/{args.n}] {episode_id} 开局 index={i0} "
++              f"close={float(df['close'].iloc[i0]):.2f}，开始…", flush=True)
++        ts = time.time()
++        ep = run_episode(df, ai, episode_id, rng_k, train_only=True, start_index=i0)
++        meta = {
++            "model": llm._model(), "base": llm._base(),
++            "prompt_tokens": ai.usage["prompt"], "completion_tokens": ai.usage["completion"],
++            "calls": ai.usage["calls"], "cache_hit": ai.usage.get("cache_hit", 0),
++            "cache_miss": ai.usage.get("cache_miss", 0),
++            "train_only": True, "seed": args.seed + k, "scheme": args.scheme,
++            "entry_filter": bool(C.ENTRY_FILTER_ENABLED),
++            "entry_trend_min": C.ENTRY_TREND_MIN_SCORE,
++            "entry_ema_slope_min": C.ENTRY_MIN_EMA_SLOPE_ATR,
++            "entry_ema_dist_min": C.ENTRY_MIN_EMA_DIST_ATR,
++            "entry_stop_min_dist": C.ENTRY_STOP_MIN_DIST_ATR,
++            "entry_allow_limit": bool(getattr(C, "ENTRY_ALLOW_LIMIT", True)),
++            "ai_close_enabled": bool(getattr(C, "AI_CLOSE_ENABLED", True)),
++            "trail_start": C.TRAIL_START_PROFIT_R, "trail_buffer": C.TRAIL_BUFFER_R,
++            "trail_step": C.TRAIL_MIN_STEP_R, "pending_cancel_bars": C.PENDING_CANCEL_BARS,
++            "min_tp1_atr": C.MIN_TP1_ATR, "cards": not args.no_cards,
++            "cards_per_side": C.CARDS_PER_SIDE,
++        }
++        tb = None
++        if not args.no_save:
++            path = store.save_episode(ep, meta)
++            ep_dict = store.load_episode(episode_id)
++            if ep.result_R is not None:
++                lab = LAB.compute_labels(ep_dict, df)
++                if lab:
++                    ep_dict["labels"] = lab
++                    tb = lab.get("tb_label")
++                    path.write_text(json.dumps(ep_dict, ensure_ascii=False, indent=2), encoding="utf-8")
++            if args.write_cards:
++                cs = CARDS.extract_cards_from_episode(ep_dict, df)
++                for c in cs:
++                    c["symbol"], c["source"], c["interval"] = "XAUUSD", "backtest", C.BASE_TF_LABEL
++                CARDS.save_cards(cs)
++        res = {"episode_id": episode_id, "outcome": ep.outcome, "R": ep.result_R,
++               "cycle": ep.cycle, "calls": ai.usage["calls"],
++               "prompt": ai.usage["prompt"], "completion": ai.usage["completion"], "tb": tb}
++        results.append(res)
++        r_txt = "—" if ep.result_R is None else f"{ep.result_R:+.2f}R"
++        print(f"  {episode_id}: {ep.outcome} {r_txt}  周期={ep.cycle}  "
++              f"调用={ai.usage['calls']}  用时={time.time()-ts:.0f}s", flush=True)
++
++    elapsed = time.time() - t0
++    print(f"\n总用时 {elapsed:.0f}s")
++    metrics = _summarize(results)
++    if not args.no_save:
++        out = Path(args.out_dir) if args.out_dir else C.EPISODES_DIR
++        out.mkdir(parents=True, exist_ok=True)
++        summary = {
++            "scheme": args.scheme, "seed": args.seed, "n": args.n,
++            "elapsed_s": round(elapsed), "metrics": metrics,
++            "rules": {
++                "entry_filter": bool(C.ENTRY_FILTER_ENABLED),
++                "entry_trend_min": C.ENTRY_TREND_MIN_SCORE,
++                "entry_ema_slope_min": C.ENTRY_MIN_EMA_SLOPE_ATR,
++                "entry_ema_dist_min": C.ENTRY_MIN_EMA_DIST_ATR,
++                "entry_stop_min_dist": C.ENTRY_STOP_MIN_DIST_ATR,
++                "entry_allow_limit": bool(getattr(C, "ENTRY_ALLOW_LIMIT", True)),
++                "ai_close_enabled": bool(getattr(C, "AI_CLOSE_ENABLED", True)),
++                "trail_start": C.TRAIL_START_PROFIT_R, "trail_buffer": C.TRAIL_BUFFER_R,
++                "trail_step": C.TRAIL_MIN_STEP_R, "pending_cancel_bars": C.PENDING_CANCEL_BARS,
++                "min_tp1_atr": C.MIN_TP1_ATR, "cards": not args.no_cards,
++                "cards_per_side": C.CARDS_PER_SIDE,
++            },
++            "episodes": results,
++        }
++        (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/viz/README.md b/viz/README.md
+index 8ab8c22..90faffe 100644
+--- a/viz/README.md
++++ b/viz/README.md
+@@ -9,10 +9,11 @@
+ 
+ **2. 本地服务器（支持自动加载 + 浏览器预览）**
+ ```
+-python -m http.server 8777 --bind 127.0.0.1 --directory viz
++python viz\serve.py                 # 默认 8778，不和实战 8777 冲突
++python viz\serve.py --port 8790     # 自定义端口
+ ```
+ 把要看的局复制进 viz：`copy ..\episodes\ep_0008.json viz\`
+-打开 `http://127.0.0.1:8777/replay.html?ep=ep_0008.json`
++打开 `http://127.0.0.1:8778/replay.html?ep=ep_0008.json`（或直接 `http://127.0.0.1:8778/replay.html` 从下拉框选局）
+ 
+ ## 界面
+ 
+diff --git a/viz/serve.py b/viz/serve.py
+index 11807cf..478d3f8 100644
+--- a/viz/serve.py
++++ b/viz/serve.py
+@@ -1,15 +1,34 @@
+-"""回放服务：把 episodes/*.json 复制进 viz/，生成 index.json，起本地服务。
+-用法：python viz/serve.py  然后浏览器开 http://127.0.0.1:8777/replay.html
++"""回放服务：把 episodes/*.json 复制进 viz/，生成 index.json，起本地回放服务。
++
++默认端口 8778，不和实战看盘服务（8777）冲突，可以同时开着。
++用法：
++  python viz/serve.py                 # http://127.0.0.1:8778/replay.html
++  python viz/serve.py --port 8790     # 自定义端口
++  python viz/serve.py --host 127.0.0.1 --port 8778 --no-sync
+ """
+-import json, shutil, sys, http.server, socketserver
++from __future__ import annotations
++
++import argparse
++import http.server
++import json
++import os
++import shutil
++import socketserver
++import sys
+ from pathlib import Path
+ 
+ ROOT = Path(__file__).resolve().parent.parent
+ EP = ROOT / "episodes"
+ VIZ = ROOT / "viz"
+-PORT = 8777
++DEFAULT_PORT = 8778      # 8777 留给 web.server（实战看盘）
++
++
++class _Server(socketserver.ThreadingTCPServer):
++    allow_reuse_address = True
++    daemon_threads = True
+ 
+-def sync():
++
++def sync() -> list[str]:
+     names = []
+     for p in sorted(EP.glob("ep_*.json")):
+         shutil.copy2(p, VIZ / p.name)
+@@ -18,14 +37,43 @@ def sync():
+     print(f"同步 {len(names)} 局到 viz/，index.json 已更新")
+     return names
+ 
+-if __name__ == "__main__":
+-    sync()
+-    import os
++
++class _Handler(http.server.SimpleHTTPRequestHandler):
++    def log_message(self, *a):
++        pass
++
++    def end_headers(self):
++        self.send_header("Cache-Control", "no-cache")   # 回放页和索引每次刷新都取最新
++        super().end_headers()
++
++
++def main(argv=None) -> int:
++    ap = argparse.ArgumentParser(description="回测回放服务（默认 8778，不占用实战的 8777）")
++    ap.add_argument("--port", type=int, default=int(os.environ.get("BACKTEST_PORT", DEFAULT_PORT)),
++                    help=f"监听端口（默认 {DEFAULT_PORT}）")
++    ap.add_argument("--host", default="127.0.0.1", help="监听地址（默认 127.0.0.1）")
++    ap.add_argument("--no-sync", action="store_true", help="不重新复制 episodes/ 到 viz/")
++    args = ap.parse_args(argv)
++
++    if not args.no_sync:
++        sync()
++    if not (VIZ / "replay.html").exists():
++        print(f"[ERROR] 找不到 {VIZ / 'replay.html'}")
++        return 1
+     os.chdir(VIZ)
+-    class H(http.server.SimpleHTTPRequestHandler):
+-        def log_message(self, *a): pass
+-    with socketserver.TCPServer(("127.0.0.1", PORT), H) as httpd:
+-        print(f"服务已起: http://127.0.0.1:{PORT}/replay.html")
+-        print("Ctrl+C 停止")
+-        try: httpd.serve_forever()
+-        except KeyboardInterrupt: pass
++    try:
++        with _Server((args.host, args.port), _Handler) as httpd:
++            print(f"回放服务已起: http://{args.host}:{args.port}/replay.html")
++            print(f"（实战服务继续用 8777，互不影响；Ctrl+C 停止）")
++            try:
++                httpd.serve_forever()
++            except KeyboardInterrupt:
++                pass
++    except OSError as exc:
++        print(f"[ERROR] 端口 {args.port} 启动失败：{exc}（换一个 --port 试试）")
++        return 1
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/web/mt5_trade.py b/web/mt5_trade.py
+index 290a4da..9c73eca 100644
+--- a/web/mt5_trade.py
++++ b/web/mt5_trade.py
+@@ -949,7 +949,7 @@ def fit_pending_stops(symbol, side, entry, sl, tp):
+ 
+ 
+ def fit_market_stops(symbol, side, sl, tp):
+-    """市价单/持仓：按 stops_level 把止损/止盈推到相对当前价的合法距离。"""
++    """市价单开仓：开买单参考卖价(ask)、开卖单参考买价(bid)，按 stops_level 推出合法距离。"""
+     try:
+         with _lock:
+             mt5 = terminal()
+@@ -962,6 +962,65 @@ def fit_market_stops(symbol, side, sl, tp):
+         return sl, tp, []
+ 
+ 
++def _snap_stop_to_legal(price, ref, below, min_dist, digits):
++    """把单个止损/止盈价推到相对 ref 至少 min_dist 的合法一侧。
++
++    和 _fit_stop_price 的区别：价位已经越过 ref（在错误一侧）时也向合法边界外推，
++    保证持仓改单不会因为“价格刚越过止损”或买卖价差而发出无效价位。
++    """
++    if not price or min_dist <= 0 or ref <= 0:
++        return price
++    eps = 1e-9
++    step = 10 ** (-int(digits)) if digits and int(digits) > 0 else 0.0
++    if below:
++        if price < ref - eps and ref - price >= min_dist - eps:
++            return price
++        target = ref - min_dist - step
++        val = round(math.floor(target / step + 1e-9) * step, int(digits)) if step > 0 else target
++        while step > 0 and ref - val < min_dist - eps:
++            val = round(val - step, int(digits))
++        return val
++    if price > ref + eps and price - ref >= min_dist - eps:
++        return price
++    target = ref + min_dist + step
++    val = round(math.ceil(target / step - 1e-9) * step, int(digits)) if step > 0 else target
++    while step > 0 and val - ref < min_dist - eps:
++        val = round(val + step, int(digits))
++    return val
++
++
++def fit_position_stops(symbol, side, sl, tp):
++    """持仓修改止损/止盈：券商对**持仓**买单按现价买价(bid)、卖单按卖价(ask) 校验 stops_level。
++
++    和 modify_order 里持仓分支的参考价保持一致，不能再拿开仓的 ask/bid 反着算：
++    买卖价差 > 一个最小步长时，用开仓参考价推出来的止损改单时仍会因距离不足被拒。
++    """
++    try:
++        with _lock:
++            mt5 = terminal()
++            info = _require_symbol(mt5, symbol)
++            bid, ask = _tick(mt5, symbol)
++            side_l = str(side or "").strip().lower()
++            if side_l not in ("buy", "sell"):
++                return sl, tp, []
++            ref = bid if side_l == "buy" else ask
++            min_dist = _min_stop_distance(info)
++            digits = _int_field(info, "digits")
++            buy = side_l == "buy"
++            new_sl = _snap_stop_to_legal(float(sl or 0), ref, buy, min_dist, digits)
++            new_tp = _snap_stop_to_legal(float(tp or 0), ref, not buy, min_dist, digits)
++            notes = []
++            if new_sl != sl:
++                notes.append(f"止损 {_price_text(sl, digits)}→{_price_text(new_sl, digits)}")
++            if new_tp != tp:
++                notes.append(f"止盈 {_price_text(tp, digits)}→{_price_text(new_tp, digits)}")
++            if notes and min_dist > 0:
++                notes.append(f"按券商 stops_level 最小距离 {min_dist:g}")
++            return new_sl, new_tp, notes
++    except Exception:
++        return sl, tp, []
++
++
+ def _filling_candidates(mt5, info):
+     """按 symbol_info.filling_mode 位标志选填充方式：IOC(2) 优先，其次 FOK(1)，兜底 RETURN。
+ 
+diff --git a/web/static/app.js b/web/static/app.js
+index 872f0da..f3de7cc 100644
+--- a/web/static/app.js
++++ b/web/static/app.js
+@@ -14,8 +14,8 @@
+   const CYCLE_COLOR = { "极速上涨": "#34f5c8", "极速下跌": "#ff5c7a", "上涨通道": "#4ade80",
+                         "下跌通道": "#f87171", "震荡区间": "#a78bfa" };
+   const ACT = { hold: "不动", place_stop: "挂突破单", place_limit: "挂限价单", cancel: "撤单",
+-                modify: "延伸止盈", close: "平仓", filled: "成交", tp1_partial: "TP1平半仓", auto_exit: "出场" };
+-  const EVT = { init_zone: "给出区间", rezone: "换区间", skip: "跳过" };
++                modify: "改止损/止盈", close: "平仓", filled: "成交", tp1_partial: "TP1平半仓", auto_exit: "出场" };
++  const EVT = { init_zone: "给出区间", rezone: "换区间", skip: "跳过", expire: "挂单超时撤单" };
+ 
+   const pad = n => String(n).padStart(2, "0");
+   // MT5 的 K 线时间戳是券商服务器时间（当 UTC 编码），按 UTC 渲染才和 MT5 终端一致；
+@@ -1048,6 +1048,7 @@
+     else if (a === "filled") cls = "b-fill"; else if (a === "tp1_partial") cls = "b-tp1"; else if (a === "auto_exit") cls = "b-exit";
+     else if (a === "cancel") cls = "b-cancel";
+     else if (a === "modify") cls = "b-order";
++    else if (a === "close") cls = "b-exit";
+     const side = (a === "place_stop" || a === "place_limit") ? (st.side === "buy" ? " · 多" : " · 空") : "";
+     const status = st.applied === false && a !== 'hold' ? ' · 未执行' : '';
+     return `<span class="badge ${cls}">${st.manual ? '手动 · ' : ''}${ACT[a] || a}${side}${status}</span>`;
+@@ -1337,8 +1338,12 @@
+     let time = st.settled_at ? hm(st.settled_at) : (st.t ? hm(st.kind === "decision" ? st.t + S.tf_sec : st.t) : "--:--");
+     let line, detail = "";
+     if (st.kind === "event") {
+-      line = `<span class="badge b-ev">${EVT[st.event] || st.event}</span>` +
+-        (st.event === "skip" ? `跳过 ${st.n} 根` : `${cycleChip(st.cycle)} 阻力 ${fx(st.upper)} · 支撑 ${fx(st.lower)}`);
++      if (st.event === "expire") {
++        line = `<span class="badge b-cancel">${EVT.expire}</span><span class="muted small">超过 ${st.n ?? 8} 根未触发</span>`;
++      } else {
++        line = `<span class="badge b-ev">${EVT[st.event] || st.event}</span>` +
++          (st.event === "skip" ? `跳过 ${st.n} 根` : `${cycleChip(st.cycle)} 阻力 ${fx(st.upper)} · 支撑 ${fx(st.lower)}`);
++      }
+       detail = st.reason ? `<div class="reason">${esc(st.reason)}</div>` : "";
+     } else {
+       line = actBadge(st);
+diff --git a/web/trading_bridge.py b/web/trading_bridge.py
+index 52cddcd..727dac6 100644
+--- a/web/trading_bridge.py
++++ b/web/trading_bridge.py
+@@ -71,6 +71,8 @@ class TradingBridge:
+         self._place_sig = None
+         self._modify_block_until = 0.0   # 挂单改价被 stops_level 挡住后的退避截止时刻
+         self._modify_block_sig = None    # 退避对应的目标价位（目标变了就立刻重试）
++        self._pos_block_until = 0.0      # 持仓改止损/止盈被挡住后的退避截止时刻
++        self._pos_block_sig = None
+         self._said_key = ""              # _say_once 判重用的归一化文本（忽略价格数字变化）
+         self._said_at = 0.0
+ 
+@@ -388,8 +390,9 @@ class TradingBridge:
+         if self._float_diff(cur_sl, want_sl) or self._float_diff(cur_tp, want_tp):
+             # 持仓的止损/止盈是相对**当前价**校验 stops_level 的：靠得太近时向外推到合法距离，
+             # 免得每轮改单都被拒（券商侧和模拟侧的止损差一点点，比完全挂不上单好得多）。
+-            fit_sl, fit_tp, _ = mt5_trade.fit_market_stops(self.engine.symbol, want.side,
+-                                                           want_sl, want_tp)
++            # 注意持仓改单的参考价：买单用 bid、卖单用 ask（和 modify_order 一致）。
++            fit_sl, fit_tp, _ = mt5_trade.fit_position_stops(self.engine.symbol, want.side,
++                                                             want_sl, want_tp)
+             # 但止损只能收紧（往盈利方向移，比如 TP1 后移到入场价保本），
+             # 绝不能因为 stops_level 把券商的止损往外推——那等于偷偷放大真实风险。
+             if cur_sl is not None:
+@@ -398,12 +401,24 @@ class TradingBridge:
+                 elif want.side == "sell" and fit_sl > float(cur_sl):
+                     fit_sl = float(cur_sl)
+             if self._float_diff(cur_sl, fit_sl) or self._float_diff(cur_tp, fit_tp):
+-                r = mt5_trade.modify_order(cur["ticket"], sl=fit_sl, tp=fit_tp)
+-                if r.get("ok"):
+-                    with self._lock:
+-                        self._pos.update(sl=fit_sl, tp=fit_tp)
+-                else:
+-                    self._say_once(f"持仓改单失败：{r.get('error') or r.get('retcode')}")
++                target = (cur["ticket"], fit_sl, fit_tp)
++                with self._lock:
++                    blocked = (time.time() < self._pos_block_until
++                               and self._pos_block_sig == target)
++                if not blocked:
++                    r = mt5_trade.modify_order(cur["ticket"], sl=fit_sl, tp=fit_tp)
++                    if r.get("ok"):
++                        with self._lock:
++                            self._pos_block_until, self._pos_block_sig = 0.0, None
++                            self._pos.update(sl=fit_sl, tp=fit_tp)
++                    else:
++                        err = str(r.get("error") or "")
++                        if "stops_level" in err or "参考价" in err:
++                            # 新止损离现价太近/被现价越过（价格刚动过）：退避一会儿再同步，别每轮打券商
++                            with self._lock:
++                                self._pos_block_until = time.time() + _MODIFY_RETRY_SEC
++                                self._pos_block_sig = target
++                        self._say_once(f"持仓改单失败：{r.get('error') or r.get('retcode')}")
+         if want.half_closed and not cur["half_done"]:
+             self._close_half(cur)
+ 

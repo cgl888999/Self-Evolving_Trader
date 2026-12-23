@@ -1,0 +1,134 @@
+{
+  "scheme": "S0_old_rules",
+  "desc": "第一轮：入场过滤(趋势/EMA/距离)+close+可移动止损，但无移动止损节奏/贴脸突破过滤/挂单超时",
+  "title": "第一轮（旧规则，参考）",
+  "seed": 42,
+  "n": 10,
+  "metrics": {
+    "episodes": 10,
+    "resolved": 6,
+    "wins": 3,
+    "losses": 3,
+    "win_rate": 0.5,
+    "mean_R": -0.277,
+    "total_R": -1.662,
+    "avg_win": 0.1777,
+    "avg_loss": -0.7317,
+    "payoff": 0.2428,
+    "profit_factor": 0.2428,
+    "best": 0.3241,
+    "worst": -1.0,
+    "avg_calls": 45.9,
+    "outcomes": {
+      "主动平仓": 1,
+      "超时平仓": 1,
+      "未成交超时": 4,
+      "止损": 4
+    }
+  },
+  "rules": {
+    "note": "第一轮/第二轮历史跑局，规则按当时代码"
+  },
+  "episodes": [
+    {
+      "episode_id": "ep_0001",
+      "outcome": "主动平仓",
+      "R": -0.7870786516853592,
+      "cycle": "极速下跌",
+      "calls": 7,
+      "prompt": 183051,
+      "completion": 11178,
+      "tb": "sl"
+    },
+    {
+      "episode_id": "ep_0002",
+      "outcome": "超时平仓",
+      "R": 0.04999999999999579,
+      "cycle": "震荡区间",
+      "calls": 76,
+      "prompt": 2170887,
+      "completion": 54906,
+      "tb": "time"
+    },
+    {
+      "episode_id": "ep_0003",
+      "outcome": "未成交超时",
+      "R": null,
+      "cycle": "下跌通道",
+      "calls": 58,
+      "prompt": 1702456,
+      "completion": 39973,
+      "tb": null
+    },
+    {
+      "episode_id": "ep_0004",
+      "outcome": "止损",
+      "R": -0.4078947368420982,
+      "cycle": "震荡区间",
+      "calls": 20,
+      "prompt": 569126,
+      "completion": 24098,
+      "tb": "tp"
+    },
+    {
+      "episode_id": "ep_0005",
+      "outcome": "未成交超时",
+      "R": null,
+      "cycle": "震荡区间",
+      "calls": 81,
+      "prompt": 2317815,
+      "completion": 60023,
+      "tb": null
+    },
+    {
+      "episode_id": "ep_0006",
+      "outcome": "未成交超时",
+      "R": null,
+      "cycle": "极速下跌",
+      "calls": 71,
+      "prompt": 2047962,
+      "completion": 58025,
+      "tb": null
+    },
+    {
+      "episode_id": "ep_0007",
+      "outcome": "止损",
+      "R": 0.1589403973509853,
+      "cycle": "震荡区间",
+      "calls": 12,
+      "prompt": 349477,
+      "completion": 17939,
+      "tb": "tp"
+    },
+    {
+      "episode_id": "ep_0008",
+      "outcome": "止损",
+      "R": 0.32407407407406863,
+      "cycle": "极速上涨",
+      "calls": 45,
+      "prompt": 1297388,
+      "completion": 38865,
+      "tb": "sl"
+    },
+    {
+      "episode_id": "ep_0009",
+      "outcome": "止损",
+      "R": -1.0,
+      "cycle": "极速下跌",
+      "calls": 9,
+      "prompt": 806519,
+      "completion": 11630,
+      "tb": "sl"
+    },
+    {
+      "episode_id": "ep_0010",
+      "outcome": "未成交超时",
+      "R": null,
+      "cycle": "极速下跌",
+      "calls": 80,
+      "prompt": 2300037,
+      "completion": 55714,
+      "tb": null
+    }
+  ]
+}

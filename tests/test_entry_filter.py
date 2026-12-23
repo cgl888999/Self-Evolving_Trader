@@ -7,7 +7,7 @@ import pytest
 from sim import cards as K, config as C, engine as E, entry_filter, market_setup, prompt as P
 
 
-def _trend_df(n=90, base=3300.0, up=True, step=0.05, accel=0.006, wick=0.4):
+def _trend_df(n=90, base=3300.0, up=True, step=0.05, accel=0.0008, wick=0.4):
     closes = []
     for i in range(n):
         move = step * i + accel * i * i
@@ -113,12 +113,14 @@ def test_close_action_closes_position_at_bar_close():
     df = _trend_df(up=True)
     j = 80
     r = _runner(df, j)
-    r.state.position = E.Position("buy", 100.0, 95.0, 110.0, 120.0, initial_risk=5.0)
-    r.state.risk = 5.0
     close = float(df["close"].iloc[j])
+    # 空单小幅浮亏 -0.1R，且最近两根连续收阳（对空单是反向 K）-> 允许 close 防守
+    r.state.position = E.Position("sell", close - 0.5, close + 4.5, close - 10.0, close - 20.0,
+                                  initial_risk=5.0)
+    r.state.risk = 5.0
     r.commit_decision(df, j, E.BarDecision("close", reason="结构破坏离场"))
     assert r.done and r.ep.outcome == "主动平仓"
-    assert abs(r.ep.result_R - (close - 100.0) / 5.0) < 1e-9
+    assert abs(r.ep.result_R - ((close - 0.5) - close) / 5.0) < 1e-9
     assert any((s.get("decision") or {}).get("action") == "close" and s["extra"]["applied"]
                for s in r.ep.steps)
     assert r.ep.steps[-1]["decision"]["action"] == "auto_exit"

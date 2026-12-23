@@ -1,0 +1,211 @@
+"""全局配置。改默认规则就改这里。"""
+import datetime as _dt
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+# 可写数据目录。默认就是仓库根目录（行为不变）；打包成 exe 后由启动器用
+# CGL_DATA_DIR 指到 exe 同级的 data 目录，避免往只读的安装目录里写。
+import os as _os
+DATA_DIR = Path(_os.environ.get("CGL_DATA_DIR") or ROOT)
+
+# 同时监控多个市场（多品种 × 多周期）。每路都会独立跑 AI 并发下单，注意模型费用与保证金。
+MULTI_MARKET_ENABLED = True
+
+# 数据路径
+M15_PATH = Path(r"D:\MT5_K线数据\XAUUSD_M15.parquet")
+H1_PATH = Path(r"D:\MT5_K线数据\XAUUSD_H1.parquet")
+TICK_DIR = Path(r"D:\MT5_tick数据\tickmonths")
+TICK_PRICE_SCALE = 100.0        # tick 里的 bid_p/ask_p 要除以这个数
+
+# 产物路径
+SEED_DIR = ROOT / "knowledge" / "seed"
+CARDS_DIR = DATA_DIR / "knowledge" / "cards"
+EPISODES_DIR = DATA_DIR / "episodes"
+EPISODES_CSV = ROOT / "episodes.csv"
+
+# 市场周期（五类）
+CYCLES = ["极速上涨", "极速下跌", "上涨通道", "下跌通道", "震荡区间"]
+
+# ---- 周期配置 ----
+# 当前周期(主图,逐根决策) 与 大周期(定方向) 的秒数与标签。
+#
+# 多市场并行时，每个市场的 AI 线程用的周期不一样：A 市场 5m、B 市场 1h 会同时跑。
+# 所以这四个值**必须是线程内独立**的，不能是进程全局，否则会把别的市场的周期串进来。
+# 用模块级 __getattr__ 做代理，读取处照旧写 C.BASE_TF_LABEL，不用改。
+import threading as _threading
+
+_tf_local = _threading.local()
+_TF_DEFAULTS = {"BASE_TF_SEC": 900, "HIGH_TF_SEC": 3600,
+                "BASE_TF_LABEL": "M15", "HIGH_TF_LABEL": "H1",
+                "PRICE_DIGITS": 2}
+
+
+def __getattr__(name):
+    if name in _TF_DEFAULTS:
+        return getattr(_tf_local, name, _TF_DEFAULTS[name])
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def set_price_digits(digits):
+    """设置当前线程的报价小数位（MT5 symbol_info.digits）。
+
+    和周期一样必须线程内独立：多市场并行时 EURUSD(digits=5) 与 XAUUSD(digits=2)
+    各用各的精度。None/非法值回退默认 2。返回实际生效的位数。
+    """
+    try:
+        d = int(digits)
+    except (TypeError, ValueError):
+        d = _TF_DEFAULTS["PRICE_DIGITS"]
+    _tf_local.PRICE_DIGITS = max(0, min(8, d))
+    return _tf_local.PRICE_DIGITS
+
+# 当前周期 -> 自动配的大周期（币安 interval 名）
+TF_PAIR = {
+    "1m": "15m", "5m": "30m", "15m": "1h", "30m": "2h", "1h": "4h", "4h": "1d",
+}
+TF_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600,
+              "2h": 7200, "4h": 14400, "1d": 86400}
+
+def set_timeframe(base_interval: str):
+    """切周期：只在**当前线程**生效（多市场并行时各线程各用各的周期）。"""
+    high_interval = TF_PAIR.get(base_interval, "1h")
+    _tf_local.BASE_TF_SEC = TF_SECONDS[base_interval]
+    _tf_local.HIGH_TF_SEC = TF_SECONDS[high_interval]
+    _tf_local.BASE_TF_LABEL = base_interval
+    _tf_local.HIGH_TF_LABEL = high_interval
+    return high_interval
+
+# 预设品种（也可手动输入，程序会去币安核对）
+PRESET_SYMBOLS = ["XAUUSDT", "XAGUSDT", "BTCUSDT", "ETHUSDT", "SOLUSDT"]
+
+def _load_dates(path):
+    """本地 JSON：train_end、sample_start、sample_end，均为 YYYY-MM-DD（UTC）。
+    未设置时使用全部历史数据，不划出独立测试期。
+    """
+    if not path.exists():
+        return 2**63 - 1, -(2**63), 2**63 - 1
+    dates = json.loads(path.read_text(encoding='utf-8-sig'))
+    def timestamp(key):
+        day = _dt.date.fromisoformat(dates[key])
+        return int(_dt.datetime.combine(day, _dt.time(), _dt.timezone.utc).timestamp())
+    start, end = timestamp('sample_start'), timestamp('sample_end')
+    if start >= end:
+        raise ValueError('sample_start 必须早于 sample_end')
+    return timestamp('train_end'), start, end
+
+
+TRAIN_END, SAMPLE_START, SAMPLE_END = _load_dates(Path(__file__).with_name('local_dates.json'))
+TEST_START = TRAIN_END
+
+# 一局参数
+WARMUP_BARS = 200               # AI 开局先看多少根（给出上下价和周期）
+MAX_BARS = 80                   # 碰到区间后，一局最多走多少根
+ATR_PERIOD = 14
+ATR_MULT = 0.75                 # 区间宽度 = 上/下价 ± ATR_MULT * ATR（默认各 0.75 ATR，总带宽 1.5 ATR）
+MIN_TP1_ATR = 3.0               # TP1 距入场至少这么多个 ATR；不够则打回让 AI 重选（用户定：3 个 ATR）
+MAX_TP1_RETRY = 2               # TP1 不够时最多重试几次；仍不够则保持 AI 的决策
+ZONE_LEAVE_ATR = 1.0            # 价格离区间超过这么多 ATR 且无单无仓 -> 结束
+CONTEXT_BARS = 100              # 每次决策给 AI 看的 M15 K 线根数（也是经验卡里存的根数）
+H1_CONTEXT_BARS = 80            # 每次决策给 AI 看多少根"已收盘"的 H1（大周期，防未来函数）
+MAX_CONCURRENT_AI = 0           # 同时执行 AI 分析的最大数量；0 = 不限制（多市场时其余排队等名额）
+# 多个市场同一时刻收盘（整点：5m/15m/30m/1h 一起收）时，先把要分析的攒进队列的等待窗口。
+# 行情轮询周期是 1.5 秒，窗口取 1.5 秒能把同一刻收盘的各市场都收进同一个队列；
+# 排队按周期从小到大：5m 先分析，然后 15m、30m、1h……0 = 不等，谁先到谁先抢。
+AI_QUEUE_BATCH_SEC = 1.5
+
+# 换区间：价格走远时让 AI 重新给上下价
+REZONE_LEAVE_ATR = 2.0          # 收盘离开当前区间这么多 ATR（且无单无仓）-> 换区间
+MAX_REZONE = 3                  # 一局最多换几次区间，超过则结束（未成交）
+
+# 跳过（AI 判铁丝网/没机会，主动快进 N 根再重判）
+SKIP_MIN = 5                    # AI 给的跳过根数下限（夹住）
+SKIP_MAX = 50                   # 上限
+MAX_SKIP = 5                    # 一局最多跳几次，超过则作废
+
+# 经验卡
+CARDS_PER_SIDE = 30            # 发卡：盈利最多30 + 亏损最多30（不随机抽，发现有的）
+CARD_WIN_R = 0.0                # R > 这个值 = 赢卡
+CARD_LOSS_R = 0.0              # R < 这个值 = 亏卡（R==0 不发）
+CARDS_CROSS_SYMBOL = True       # 经验卡是通用卡：所有会话共用同一卡池，选卡不看品种/周期；关掉才按品种+周期严格隔离
+CARD_REFRESH_BARS = 120         # 卡片冻结多少根再重选；大于一局最大根数 = 整局冻结，新局再选（0=每根重选）
+CARD_PROMPT_BARS = 0            # 发给模型的每段 K 线根数；0 = 不截断，发完整 CARD_RAW_BARS
+CARD_PROMPT_REASON = 0          # 理由截断字数；0 = 不截断
+CARD_PROMPT_AFTER = 0           # “之后发生”截断字数；0 = 不截断
+
+# 提示词增量模式：一局内把完整卡片和起始行情只发一次，之后每根只追加新数据。
+# 前缀保持不变，DeepSeek 的前缀缓存可以覆盖卡片和全部历史；卡片内容不压缩、不摘要。
+PROMPT_DELTA_MODE = True
+PROMPT_DELTA_RESET_BARS = 10   # 每多少根决策重置一次完整上下文（实测 152k token，20 根历史可能接近上限，先用 10）
+PROMPT_DELTA_MAX_CHARS = 300000  # 增量历史硬上限（字符）；超过就强制重置，防止误把 RESET_BARS 设成 0/过大
+PROMPT_DELTA_MAX_GAP_BARS = 10   # 断档超过这么多根：下一次全量分析、不带旧对话；不超过则增量补齐
+PROMPT_SESSION_RESET = True      # 每个交易日开盘后第一次决策：新会话、全量发送、不带旧对话
+
+# 入场过滤（程序硬性拦截：不满足就不让挂新单；只拦空仓开新单，不拦持仓后的反向平仓单）。
+# 依据实盘 80 笔带标签交易：顺势方向上 EMA20 斜率>=0.5ATR 的 TP1 命中率 38%、
+# 斜率<=0 只有 16%；距 EMA20 <0.5ATR 只有 8%；趋势六条件本方>=4/6 比不足时更高。
+# 黄金 15m 10 局多方案回测综合第一（S4_loose_entry）采用放宽阈值：趋势≥3/6、斜率/距离/突破距离≥0.3。
+ENTRY_FILTER_ENABLED = True
+ENTRY_TREND_MIN_SCORE = 3          # 趋势六条件里本方至少满足几项（S4: 3）
+ENTRY_MIN_EMA_SLOPE_ATR = 0.3      # EMA20 最近 5 根斜率（ATR 倍数）至少这么大（S4: 0.3）
+ENTRY_MIN_EMA_DIST_ATR = 0.3       # 收盘距 EMA20（顺势侧，ATR 倍数）至少这么大（S4: 0.3）
+# 突破单入场价必须比当前收盘顺势再远至少这么多 ATR：贴着脸的“微突破”假突破概率高
+# （实盘 80 笔统计：入场距收盘 >=0.7ATR 命中率 41%，<0.3ATR 只有 14~18%；S4: 0.3）。
+ENTRY_STOP_MIN_DIST_ATR = 0.3
+# 是否允许空仓新挂限价单 place_limit。实盘 80 笔统计里限价单 TP1 命中率只有 16%（突破单 30%），
+# S4 回测里唯一一笔限价单也亏 -0.73R；实验方案 S9_stop_only 会把它设为 False 只允许突破单。
+ENTRY_ALLOW_LIMIT = True
+# 是否允许 AI 用 close 主动平仓。实盘/回测汇总里主动平仓目前全部是亏损离场（会拉低胜率），
+# 实验方案 S12_no_close 会设为 False 只靠止盈/止损/移动止损/反向平仓触发单出场。
+AI_CLOSE_ENABLED = True
+
+# 移动止损的节奏（盈利后慢慢上移，不要过早/过频把赢单砍成小赚）：
+# - 浮盈不足 TRAIL_START_PROFIT_R 不动止损；
+# - 新止损最多锁住「当前浮盈 - TRAIL_BUFFER_R」，始终给现价留一段回撤缓冲；
+# - 每次至少上移 TRAIL_MIN_STEP_R 才改（程序硬性校验，不满足就拒绝这次 modify）。
+TRAIL_START_PROFIT_R = 0.5
+TRAIL_BUFFER_R = 0.5
+TRAIL_MIN_STEP_R = 0.25
+
+# 空仓开仓挂单超过这么多根已收盘 K 线还没触发 → 程序自动撤单（0 = 不自动撤）。
+# 只清理空仓的开仓挂单；持仓期间的反向平仓触发单不按这条撤。
+PENDING_CANCEL_BARS = 8
+
+# 每个“品种 + 周期”的交易日从服务器时间几点开始（秒，相对 00:00；不写=0）。
+# 键可以是 "SYMBOL" 或 "SYMBOL:5m"；先查 "SYMBOL:5m"，没有再用 "SYMBOL"。
+# 例：某指数在服务器时间 15:30 开盘 -> "NAS100": 15*3600+30*60。
+# MT5 的 K 线时间就是券商服务器时间；币安/TradingView 是 UTC。
+SESSION_DAY_OFFSETS = {}
+SESSION_DAY_OFFSET = 0
+
+
+def session_key(bar_time: int, symbol: str = "", interval: str = "") -> int:
+    """把 K 线时间映射到“交易日”（按品种+周期）。跨交易日时调用方会重置会话。"""
+    sym = str(symbol or "").upper()
+    iv = str(interval or "")
+    offset = SESSION_DAY_OFFSETS.get(
+        f"{sym}:{iv}", SESSION_DAY_OFFSETS.get(sym, SESSION_DAY_OFFSET))
+    return (int(bar_time) - int(offset)) // 86400
+
+COMPRESS_TRIGGER = 45          # 某周期盈利卡或亏损卡攒到这个数 -> 压缩一次
+COMPRESS_KEEP = 30            # 压缩后每侧留几张（让 AI 选）
+OVERLAP_EXCLUDE_DAYS = 0        # 0 = 关闭时间窗口排除；>0 时排除与当前局前后各 N 天重叠的卡
+COMPRESSED_OUT_DIR = CARDS_DIR / "compressed_out"   # 被压缩掉的卡归档到这里（不删）
+COMPRESS_LOG = CARDS_DIR / "_compress_log.jsonl"     # 每次压缩记录：留谁删谁+AI理由
+# 经验卡里的 K 线（大小周期都一样）：共看 CARD_HIST_BARS 根，
+# 最近 CARD_RAW_BARS 根存原始数据(开高低收ema20量)，更早的那几十根只存程序算出的"关键结构"。
+# 决策看的实时行情不受影响,仍是 CONTEXT_BARS/H1_CONTEXT_BARS。
+CARD_HIST_BARS = 100
+CARD_RAW_BARS = 20
+CARD_PIVOT_ATR = 1.5            # 摆动高低点：和上一个摆动点至少差这么多个 ATR 才算
+CARD_PIVOT_MAX = 6              # 最多列几个摆动点（取最近的）
+CARD_VOL_SPIKE = 2.0            # 放量：成交量 >= 均量的这么多倍
+CARD_VOL_MAX = 3                # 最多列几根放量的
+CARD_AFTER_MAX = 10             # "之后发生了什么"最多列几步
+
+# 参考价成交后的成本估算，单位 bp = 0.01%；默认零兼容旧记录，按交易品种校准。
+SPREAD_BPS = 0.0       # 全点差，每边扣一半
+SLIPPAGE_BPS = 0.0     # 每边平均执行损耗（所有成交统一估计）
+COMMISSION_BPS = 0.0   # 单边成交额费率
+# 同一根 K 线里同时碰到止损和止盈时，用 tick 判断谁先到
+USE_TICK_FOR_SAME_BAR = True

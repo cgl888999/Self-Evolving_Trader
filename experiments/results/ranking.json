@@ -1,0 +1,210 @@
+{
+  "metrics": [
+    "win_rate",
+    "total_R",
+    "mean_R",
+    "payoff",
+    "profit_factor"
+  ],
+  "rows": [
+    {
+      "scheme": "S4_loose_entry",
+      "desc": "放宽入场过滤：趋势≥3/6、EMA斜率≥0.3、距EMA≥0.3、突破距收盘≥0.3 ATR（其他同 S1）",
+      "metrics": {
+        "episodes": 10,
+        "resolved": 6,
+        "wins": 2,
+        "losses": 4,
+        "win_rate": 0.3333,
+        "mean_R": 0.0084,
+        "total_R": 0.0502,
+        "avg_win": 1.3142,
+        "avg_loss": -0.6446,
+        "payoff": 2.039,
+        "profit_factor": 1.0195,
+        "best": 1.9568,
+        "worst": -0.9677,
+        "avg_calls": 56.2,
+        "outcomes": {
+          "超时平仓": 1,
+          "未成交超时": 4,
+          "主动平仓": 4,
+          "止损": 1
+        }
+      },
+      "ranks": {
+        "win_rate": 4,
+        "total_R": 1,
+        "mean_R": 1,
+        "payoff": 1,
+        "profit_factor": 1,
+        "avg_rank": 1.6
+      }
+    },
+    {
+      "scheme": "S12_no_close",
+      "desc": "在 S4 基础上禁用 AI 主动平仓 close（只靠止盈/止损/移动止损/反向平仓触发单出场）",
+      "metrics": {
+        "episodes": 10,
+        "resolved": 2,
+        "wins": 1,
+        "losses": 1,
+        "win_rate": 0.5,
+        "mean_R": -0.2527,
+        "total_R": -0.5054,
+        "avg_win": 0.4946,
+        "avg_loss": -1.0,
+        "payoff": 0.4946,
+        "profit_factor": 0.4946,
+        "best": 0.4946,
+        "worst": -1.0,
+        "avg_calls": 70.3,
+        "outcomes": {
+          "未成交超时": 8,
+          "止损": 2
+        }
+      },
+      "ranks": {
+        "win_rate": 2,
+        "total_R": 2,
+        "mean_R": 2,
+        "payoff": 5,
+        "profit_factor": 2,
+        "avg_rank": 2.6
+      }
+    },
+    {
+      "scheme": "S1_current",
+      "desc": "当前综合规则：入场过滤+趋势条件+贴脸突破过滤+移动止损节奏+8根挂单超时+close平仓",
+      "metrics": {
+        "episodes": 10,
+        "resolved": 5,
+        "wins": 2,
+        "losses": 3,
+        "win_rate": 0.4,
+        "mean_R": -0.3267,
+        "total_R": -1.6337,
+        "avg_win": 0.455,
+        "avg_loss": -0.8479,
+        "payoff": 0.5367,
+        "profit_factor": 0.3578,
+        "best": 0.8163,
+        "worst": -1.0,
+        "avg_calls": 53.0,
+        "outcomes": {
+          "止损": 4,
+          "未成交超时": 5,
+          "主动平仓": 1
+        }
+      },
+      "ranks": {
+        "win_rate": 3,
+        "total_R": 3,
+        "mean_R": 4,
+        "payoff": 4,
+        "profit_factor": 3,
+        "avg_rank": 3.4
+      }
+    },
+    {
+      "scheme": "S0_old_rules",
+      "desc": "第一轮：入场过滤(趋势/EMA/距离)+close+可移动止损，但无移动止损节奏/贴脸突破过滤/挂单超时",
+      "metrics": {
+        "episodes": 10,
+        "resolved": 6,
+        "wins": 3,
+        "losses": 3,
+        "win_rate": 0.5,
+        "mean_R": -0.277,
+        "total_R": -1.662,
+        "avg_win": 0.1777,
+        "avg_loss": -0.7317,
+        "payoff": 0.2428,
+        "profit_factor": 0.2428,
+        "best": 0.3241,
+        "worst": -1.0,
+        "avg_calls": 45.9,
+        "outcomes": {
+          "主动平仓": 1,
+          "超时平仓": 1,
+          "未成交超时": 4,
+          "止损": 4
+        }
+      },
+      "ranks": {
+        "win_rate": 1,
+        "total_R": 4,
+        "mean_R": 3,
+        "payoff": 6,
+        "profit_factor": 6,
+        "avg_rank": 4.0
+      }
+    },
+    {
+      "scheme": "S2_tp1_1.5",
+      "desc": "TP1 距离 MIN_TP1_ATR 3.0 → 1.5 ATR（尝试更早半仓落袋，其他同 S1）",
+      "metrics": {
+        "episodes": 10,
+        "resolved": 5,
+        "wins": 1,
+        "losses": 4,
+        "win_rate": 0.2,
+        "mean_R": -0.4455,
+        "total_R": -2.2274,
+        "avg_win": 0.7821,
+        "avg_loss": -0.7524,
+        "payoff": 1.0395,
+        "profit_factor": 0.2599,
+        "best": 0.7821,
+        "worst": -1.0,
+        "avg_calls": 50.8,
+        "outcomes": {
+          "主动平仓": 2,
+          "未成交超时": 5,
+          "止损": 3
+        }
+      },
+      "ranks": {
+        "win_rate": 6,
+        "total_R": 5,
+        "mean_R": 5,
+        "payoff": 2,
+        "profit_factor": 5,
+        "avg_rank": 4.6
+      }
+    },
+    {
+      "scheme": "S9_stop_only",
+      "desc": "在 S4 基础上禁止新限价单 place_limit（只允许突破单 place_stop）",
+      "metrics": {
+        "episodes": 10,
+        "resolved": 6,
+        "wins": 2,
+        "losses": 4,
+        "win_rate": 0.3333,
+        "mean_R": -0.452,
+        "total_R": -2.712,
+        "avg_win": 0.5699,
+        "avg_loss": -0.963,
+        "payoff": 0.5918,
+        "profit_factor": 0.2959,
+        "best": 0.6401,
+        "worst": -1.0,
+        "avg_calls": 46.9,
+        "outcomes": {
+          "止损": 5,
+          "未成交超时": 4,
+          "主动平仓": 1
+        }
+      },
+      "ranks": {
+        "win_rate": 5,
+        "total_R": 6,
+        "mean_R": 6,
+        "payoff": 3,
+        "profit_factor": 4,
+        "avg_rank": 4.8
+      }
+    }
+  ]
+}

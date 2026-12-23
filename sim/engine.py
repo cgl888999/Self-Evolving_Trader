@@ -810,17 +810,27 @@ class EpisodeRunner:
                 self.ep.steps.append(_snap(j, bar, st, dec, extra={
                     "zone": zone, "trace": trace, "manual": manual, "applied": False}))
                 return True
+            close_block = self._close_blocked(st, df, j, bar)
+            if close_block:
+                dec.reason = f"主动平仓拦截：{close_block}。" + (dec.reason or '')
+                self.ep.steps.append(_snap(j, bar, st, dec, extra={
+                    "zone": zone, "trace": trace, "manual": manual, "applied": False}))
+                return True
             st.pending = None
             self.ep.steps.append(_snap(j, bar, st, dec, extra={
                 "zone": zone, "trace": trace, "manual": manual, "applied": True}))
             self.engaged = True
             self._finish_auto_exit(j, bar, float(bar['close']), "主动平仓")
             return True
-        blocked = self._entry_blocked(dec, st, df, j)
-        if blocked:
-            dec.reason = f"入场过滤拦截：{blocked}。" + (dec.reason or '')
+        guard = self._pending_guard(dec, st, j)
+        if guard:
+            dec.reason = f"挂单频率限制：{guard}。" + (dec.reason or '')
         else:
-            _apply_decision(dec, st, ref_price=float(bar['close']))
+            blocked = self._entry_blocked(dec, st, df, j)
+            if blocked:
+                dec.reason = f"入场过滤拦截：{blocked}。" + (dec.reason or '')
+            else:
+                _apply_decision(dec, st, ref_price=float(bar['close']))
         # 每根用 AI 重判的支撑/阻力更新区间带（只更新显示参考，不动已有挂单/持仓）。
         self._update_zone(dec, bar)
         reverse_exit = (
@@ -830,10 +840,12 @@ class EpisodeRunner:
             and st.pending.side != before.position.side
             and before != st
         )
-        self.ep.steps.append(_snap(j, bar, st, dec,
-                                   extra={"zone": zone,
-                                          "trace": trace, "manual": manual, "applied": before != st,
-                                          "reverse_exit": reverse_exit}))
+        step_extra = {"zone": zone, "trace": trace, "manual": manual,
+                      "applied": before != st, "reverse_exit": reverse_exit}
+        if dec.action == "cancel" and before.pending is not None:
+            # 记录被撤挂单的方向，供后续挂单冷却判断（同方向撤单后 N 根内不得再挂）。
+            step_extra["cancelled_order"] = asdict(before.pending)
+        self.ep.steps.append(_snap(j, bar, st, dec, extra=step_extra))
         if before != st:
             self.engaged = True
             self._reviews.append((len(self._bars), self.ep.steps[-1], before, deepcopy(st)))
@@ -859,13 +871,86 @@ class EpisodeRunner:
         st = self.state
         if st.pending is None:
             return False
+        expired = st.pending
         st.pending = None
         if self.ep is not None:
             self.ep.steps.append({
                 "event": "expire", "bar_index": int(j), "t": int(bar_time), "n": int(limit_bars),
+                "side": expired.side, "entry": float(expired.entry),
                 "reason": f"挂单超过 {int(limit_bars)} 根 K 线未触发，已自动撤单",
             })
         return True
+
+    def _close_blocked(self, st, df, j, bar) -> str:
+        """主动平仓 close 的防守限制；返回拒绝原因（空串=通过）。"""
+        p = st.position
+        if p is None:
+            return ""
+        risk = float(getattr(p, "initial_risk", 0) or st.risk or 0)
+        if risk > 0:
+            direction = 1 if p.side == "buy" else -1
+            profit_r = direction * (float(bar["close"]) - p.entry) / risk
+            max_abs = float(getattr(C, "AI_CLOSE_MAX_ABS_R", 0.3) or 0)
+            if max_abs > 0 and abs(profit_r) > max_abs + 1e-9:
+                if profit_r < 0:
+                    return (f"当前浮亏 {profit_r:.2f}R 已超过 {max_abs:g}R，"
+                            f"交给止损/移动止损，不用 close")
+                return (f"当前浮盈 {profit_r:.2f}R 已超过 {max_abs:g}R，"
+                        f"交给移动止损/止盈，不用 close")
+        if getattr(C, "AI_CLOSE_REQUIRE_REVERSAL", True) and 1 <= j < len(df):
+            rows = [df.iloc[j - 1], df.iloc[j]]
+            if p.side == "buy":
+                rev = all(float(r["close"]) < float(r["open"]) for r in rows)
+            else:
+                rev = all(float(r["close"]) > float(r["open"]) for r in rows)
+            if not rev:
+                side_name = "收阴" if p.side == "buy" else "收阳"
+                return f"最近 2 根不是连续反向 K 线（需连续{side_name}），不满足 close 防守条件"
+        return ""
+
+    def _pending_guard(self, dec, state, j) -> str:
+        """开仓挂单频率限制：限制单局挂单次数 + 撤单/超时后的同方向冷却，防止反复挂撤。"""
+        if dec.action not in ("place_stop", "place_limit") or state.position is not None:
+            return ""
+        if self.ep is None:
+            return ""
+        max_places = int(getattr(C, "PENDING_MAX_PLACEMENTS", 3) or 0)
+        cooldown = int(getattr(C, "PENDING_CANCEL_COOLDOWN_BARS", 4) or 0)
+        if max_places <= 0 and cooldown <= 0:
+            return ""
+        places = 0
+        last_cancel_bar = None
+        last_cancel_side = ""
+        for s in self.ep.steps:
+            if "event" in s:
+                if s.get("event") == "expire":
+                    last_cancel_bar = s.get("bar_index")
+                    last_cancel_side = str(s.get("side") or "")
+                continue
+            if s.get("position") is not None:
+                continue                    # 持仓后的反向平仓单不算空仓开仓挂单
+            d = s.get("decision") or {}
+            ex = s.get("extra") or {}
+            act = str(d.get("action") or "")
+            if act in ("place_stop", "place_limit") and ex.get("applied"):
+                places += 1
+            elif act == "cancel" and ex.get("applied"):
+                last_cancel_bar = s.get("bar_index")
+                co = ex.get("cancelled_order") or {}
+                last_cancel_side = str(co.get("side") or "")
+        if max_places > 0 and places >= max_places:
+            return f"本局已提交 {places} 次开仓挂单（上限 {max_places}），不再反复挂撤"
+        if cooldown > 0 and last_cancel_bar is not None:
+            try:
+                diff = int(j) - int(last_cancel_bar)
+            except (TypeError, ValueError):
+                diff = cooldown
+            side = str(dec.side or "").strip().lower()
+            same_side = (not last_cancel_side) or (not side) or (side == last_cancel_side)
+            if 0 <= diff < cooldown and same_side:
+                return (f"上次撤单/超时后还需等待 {cooldown - diff} 根 K 线再挂同方向单"
+                        f"（冷却 {cooldown} 根，不要反复试探）")
+        return ""
 
     def _entry_blocked(self, dec, state, df, j) -> str:
         """空仓开新单前的硬性入场过滤；返回拒绝原因（空串=通过）。"""
@@ -881,8 +966,18 @@ class EpisodeRunner:
             close = float(df["close"].iloc[j])
         except Exception:
             setup, close = {}, None
+        htf_setup = None
+        htf_label = str(getattr(C, "HIGH_TF_LABEL", "") or "")
+        try:
+            htf_df = P.h1_frame(int(df["time"].iloc[j]) + C.BASE_TF_SEC)
+            if htf_df is not None and len(htf_df):
+                htf_setup = market_setup.evaluate(htf_df)
+        except Exception:
+            htf_setup = None
         ok, why = entry_filter.check(setup, side, action=dec.action,
-                                     entry=float(dec.entry or 0) or None, close=close)
+                                     entry=float(dec.entry or 0) or None, close=close,
+                                     htf_setup=htf_setup, htf_label=htf_label,
+                                     cycle=getattr(dec, "cycle", ""))
         return "" if ok else why
 
     def _update_zone(self, dec: "BarDecision", bar):

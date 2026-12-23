@@ -158,12 +158,15 @@ def evaluate(df: pd.DataFrame | None) -> dict:
         lo20 = float(low.iloc[tail].min())
         pos20 = (close_now - lo20) / (hi20 - lo20) if hi20 > lo20 else 0.5
         ret3 = close_now - float(close.iloc[-4]) if len(close) >= 4 else 0.0
+        tail10 = slice(max(0, len(d) - 10), len(d))
+        range10 = float(high.iloc[tail10].max()) - float(low.iloc[tail10].min())
         out = {
             "atr": round(atr, 6),
             "ema_dist_atr": round((close_now - ema_now) / atr, 4),
             "ema_slope_atr": round((ema_now - ema_prev) / atr, 4),
             "pos20": round(max(0.0, min(1.0, pos20)), 4),
             "ret3_atr": round(ret3 / atr, 4),
+            "range10_width_atr": round(range10 / atr, 4),
         }
         trend = _trend_conditions(close, high, low)
         if trend:
@@ -258,14 +261,19 @@ def _trend_line(label: str, tr: dict) -> str:
     return f"{label}趋势条件（当前判定：{verdict}）：" + "；".join(out)
 
 
-def describe(setup: dict | None, h1_setup: dict | None = None) -> str:
-    """把客观快照写成提示词里的一段文字；没有可用数据返回空串。"""
+def describe(setup: dict | None, h1_setup: dict | None = None,
+             htf_label: str = "") -> str:
+    """把客观快照写成提示词里的一段文字；没有可用数据返回空串。
+
+    htf_label 是当前主周期对应的大周期标签（H1/4h/30m 等），动态传入不写死。
+    """
     setup = setup or {}
     lines = []
     if setup.get("cond_bull"):
         lines.append(_trend_line("当前周期", setup))
     if h1_setup and h1_setup.get("cond_bull"):
-        lines.append(_trend_line("大周期", h1_setup))
+        label = f"大周期（{htf_label}）" if htf_label else "大周期"
+        lines.append(_trend_line(label, h1_setup))
     if any(k in setup for k in SETUP_KEYS):
         bits = []
         if "ema_dist_atr" in setup:
@@ -276,6 +284,8 @@ def describe(setup: dict | None, h1_setup: dict | None = None) -> str:
             bits.append(f"最近3根累计 {setup['ret3_atr']:+.2f} ATR")
         if "pos20" in setup:
             bits.append(f"20根区间位置 {setup['pos20'] * 100:.0f}%")
+        if "range10_width_atr" in setup:
+            bits.append(f"近10根区间宽度 {setup['range10_width_atr']:.2f} ATR")
         if bits:
             lines.append("均线/波动：" + "；".join(bits))
     if not lines:

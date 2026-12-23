@@ -158,6 +158,32 @@ ENTRY_ALLOW_LIMIT = True
 # 是否允许 AI 用 close 主动平仓。实盘/回测汇总里主动平仓目前全部是亏损离场（会拉低胜率），
 # 实验方案 S12_no_close 会设为 False 只靠止盈/止损/移动止损/反向平仓触发单出场。
 AI_CLOSE_ENABLED = True
+# 主动平仓（close）的防守限制：只允许在浮盈/浮亏不超过该 R 倍数、且最近 2 根是连续反向 K 线时使用。
+# 依据：之前回测里 4 笔主动平仓全部亏损（ep3 -0.78R、ep4 -0.97R、ep9 -0.73R），只有 ep6 -0.10R 算及时防守；
+# 深度浮亏交给止损/移动止损，明显浮盈交给移动止损/止盈。0 = 不限制幅度。
+AI_CLOSE_MAX_ABS_R = 0.3
+AI_CLOSE_REQUIRE_REVERSAL = True
+# 大周期趋势确认（主周期的上一级周期：15m→H1、5m→30m、1h→4h、4h→1d 等，由 C.HIGH_TF_LABEL 动态决定，
+# 不是写死 H1）：做多/做空时大周期六条件本方也必须至少满足 ENTRY_HTF_MIN_SCORE/6；
+# 大周期数据不足（比如测试的小样本/历史还没攒够）时不拦截。
+ENTRY_HTF_FILTER_ENABLED = True
+ENTRY_HTF_MIN_SCORE = 3
+# 追单限制：最近 3 根已沿交易方向走 >= ENTRY_MAX_CHASE_ATR 个 ATR 时禁止新开仓（突破/限价都拦），
+# 避免在急跌/急拉末端接飞刀或追高（ep9 入场前 3 根已走 3.27 ATR）。
+ENTRY_MAX_CHASE_ATR = 2.0
+# 限价单过度延伸保护：|收盘距 EMA20| >= ENTRY_LIMIT_MAX_EXT_ATR 时禁止 place_limit（0=不限）。
+ENTRY_LIMIT_MAX_EXT_ATR = 2.0
+# 震荡区间里的突破单额外要求：入场价距收盘至少 ENTRY_RANGE_STOP_MIN_DIST_ATR 个 ATR；
+# 最近 10 根高低区间宽度 < ENTRY_RANGE_MIN_WIDTH_ATR 个 ATR 的窄区间/铁丝网禁止挂突破单。
+# 复盘回放：0.5 会误杀 S4 最好的一单 ep8（+1.96R，AI 判为震荡区间但 H1 6/6 强共振、回踩后启动，
+# 入场距收盘 0.44 ATR），所以取 0.4 的温和收紧；普通突破单仍是 0.3。
+ENTRY_RANGE_STOP_MIN_DIST_ATR = 0.4
+ENTRY_RANGE_MIN_WIDTH_ATR = 1.2
+# 挂单频率限制（防止 AI 反复挂撤、白烧调用）：
+# 挂单被主动撤单或超时后 PENDING_CANCEL_COOLDOWN_BARS 根内不得再挂同方向开仓单；
+# 单局最多提交 PENDING_MAX_PLACEMENTS 次空仓开仓挂单（0=不限）。
+PENDING_CANCEL_COOLDOWN_BARS = 4
+PENDING_MAX_PLACEMENTS = 3
 
 # 移动止损的节奏（盈利后慢慢上移，不要过早/过频把赢单砍成小赚）：
 # - 浮盈不足 TRAIL_START_PROFIT_R 不动止损；

@@ -88,6 +88,8 @@ def main(argv=None) -> int:
     ap.add_argument("--out-dir", default=None, help="结果输出目录（默认 episodes/；实验方案放到 experiments/results/<方案>/）")
     ap.add_argument("--no-cards", action="store_true", help="不发经验卡")
     ap.add_argument("--no-filter", action="store_true", help="关闭程序硬性入场过滤（A/B 旧行为）")
+    ap.add_argument("--no-htf", action="store_true", help="关闭大周期趋势确认（A/B）")
+    ap.add_argument("--no-close-guard", action="store_true", help="关闭 close 防守限制（A/B）")
     ap.add_argument("--no-limit", action="store_true", help="禁止新的限价单 place_limit（只允许突破单）")
     ap.add_argument("--no-close", action="store_true", help="禁用 AI 主动平仓 close（只靠止盈/止损/移动止损/反向单出场）")
     ap.add_argument("--no-save", action="store_true", help="不写 episodes/ 和 CSV")
@@ -98,6 +100,11 @@ def main(argv=None) -> int:
     ap.add_argument("--ema-slope-min", type=float, default=None, help="覆盖 C.ENTRY_MIN_EMA_SLOPE_ATR")
     ap.add_argument("--ema-dist-min", type=float, default=None, help="覆盖 C.ENTRY_MIN_EMA_DIST_ATR")
     ap.add_argument("--stop-min-dist", type=float, default=None, help="覆盖 C.ENTRY_STOP_MIN_DIST_ATR")
+    ap.add_argument("--htf-min-score", type=int, default=None, help="覆盖 C.ENTRY_HTF_MIN_SCORE")
+    ap.add_argument("--max-chase", type=float, default=None, help="覆盖 C.ENTRY_MAX_CHASE_ATR")
+    ap.add_argument("--limit-max-ext", type=float, default=None, help="覆盖 C.ENTRY_LIMIT_MAX_EXT_ATR")
+    ap.add_argument("--range-stop-min-dist", type=float, default=None,
+                    help="覆盖 C.ENTRY_RANGE_STOP_MIN_DIST_ATR")
     ap.add_argument("--trail-start", type=float, default=None, help="覆盖 C.TRAIL_START_PROFIT_R")
     ap.add_argument("--trail-buffer", type=float, default=None, help="覆盖 C.TRAIL_BUFFER_R")
     ap.add_argument("--trail-step", type=float, default=None, help="覆盖 C.TRAIL_MIN_STEP_R")
@@ -107,6 +114,11 @@ def main(argv=None) -> int:
 
     if args.no_filter:
         C.ENTRY_FILTER_ENABLED = False
+    if args.no_htf:
+        C.ENTRY_HTF_FILTER_ENABLED = False
+    if args.no_close_guard:
+        C.AI_CLOSE_MAX_ABS_R = 0.0
+        C.AI_CLOSE_REQUIRE_REVERSAL = False
     if args.no_limit:
         C.ENTRY_ALLOW_LIMIT = False
     if args.no_close:
@@ -116,6 +128,10 @@ def main(argv=None) -> int:
                        ("ema_slope_min", "ENTRY_MIN_EMA_SLOPE_ATR"),
                        ("ema_dist_min", "ENTRY_MIN_EMA_DIST_ATR"),
                        ("stop_min_dist", "ENTRY_STOP_MIN_DIST_ATR"),
+                       ("htf_min_score", "ENTRY_HTF_MIN_SCORE"),
+                       ("max_chase", "ENTRY_MAX_CHASE_ATR"),
+                       ("limit_max_ext", "ENTRY_LIMIT_MAX_EXT_ATR"),
+                       ("range_stop_min_dist", "ENTRY_RANGE_STOP_MIN_DIST_ATR"),
                        ("trail_start", "TRAIL_START_PROFIT_R"),
                        ("trail_buffer", "TRAIL_BUFFER_R"),
                        ("trail_step", "TRAIL_MIN_STEP_R"),
@@ -136,10 +152,13 @@ def main(argv=None) -> int:
     print(f"规则: 入场过滤={'关' if not C.ENTRY_FILTER_ENABLED else '开'}"
           f"（趋势≥{C.ENTRY_TREND_MIN_SCORE}/6, EMA斜率≥{C.ENTRY_MIN_EMA_SLOPE_ATR}ATR,"
           f" 距EMA≥{C.ENTRY_MIN_EMA_DIST_ATR}ATR, 突破距收盘≥{C.ENTRY_STOP_MIN_DIST_ATR}ATR)"
+          f"  大周期确认={'关' if not C.ENTRY_HTF_FILTER_ENABLED else f'≥{C.ENTRY_HTF_MIN_SCORE}/6({C.HIGH_TF_LABEL})'}"
+          f"  追单上限={C.ENTRY_MAX_CHASE_ATR:g}ATR  震荡突破≥{C.ENTRY_RANGE_STOP_MIN_DIST_ATR:g}ATR"
           f"  限价单={'允许' if getattr(C, 'ENTRY_ALLOW_LIMIT', True) else '禁用'}"
           f"  close={'允许' if getattr(C, 'AI_CLOSE_ENABLED', True) else '禁用'}"
+          f"(|R|≤{C.AI_CLOSE_MAX_ABS_R:g}, 需反向K={C.AI_CLOSE_REQUIRE_REVERSAL})"
           f"  移动止损(浮盈≥{C.TRAIL_START_PROFIT_R:g}R/缓冲{C.TRAIL_BUFFER_R:g}R/步长{C.TRAIL_MIN_STEP_R:g}R)"
-          f"  挂单超时={C.PENDING_CANCEL_BARS}根"
+          f"  挂单超时={C.PENDING_CANCEL_BARS}根/冷却{C.PENDING_CANCEL_COOLDOWN_BARS}根/上限{C.PENDING_MAX_PLACEMENTS}次"
           f"  MIN_TP1_ATR={C.MIN_TP1_ATR:g}  卡={'不发' if args.no_cards else f'每侧{C.CARDS_PER_SIDE}张'}"
           f"  模型={llm._model()}@{llm._base()}")
     if args.start_index is not None and args.n != 1:
@@ -182,8 +201,18 @@ def main(argv=None) -> int:
             "entry_ema_slope_min": C.ENTRY_MIN_EMA_SLOPE_ATR,
             "entry_ema_dist_min": C.ENTRY_MIN_EMA_DIST_ATR,
             "entry_stop_min_dist": C.ENTRY_STOP_MIN_DIST_ATR,
+            "entry_htf_filter": bool(getattr(C, "ENTRY_HTF_FILTER_ENABLED", True)),
+            "entry_htf_min": C.ENTRY_HTF_MIN_SCORE,
+            "entry_max_chase_atr": C.ENTRY_MAX_CHASE_ATR,
+            "entry_limit_max_ext_atr": C.ENTRY_LIMIT_MAX_EXT_ATR,
+            "entry_range_stop_min_dist": C.ENTRY_RANGE_STOP_MIN_DIST_ATR,
+            "entry_range_min_width_atr": C.ENTRY_RANGE_MIN_WIDTH_ATR,
             "entry_allow_limit": bool(getattr(C, "ENTRY_ALLOW_LIMIT", True)),
             "ai_close_enabled": bool(getattr(C, "AI_CLOSE_ENABLED", True)),
+            "ai_close_max_abs_r": C.AI_CLOSE_MAX_ABS_R,
+            "ai_close_require_reversal": bool(C.AI_CLOSE_REQUIRE_REVERSAL),
+            "pending_max_placements": C.PENDING_MAX_PLACEMENTS,
+            "pending_cancel_cooldown_bars": C.PENDING_CANCEL_COOLDOWN_BARS,
             "trail_start": C.TRAIL_START_PROFIT_R, "trail_buffer": C.TRAIL_BUFFER_R,
             "trail_step": C.TRAIL_MIN_STEP_R, "pending_cancel_bars": C.PENDING_CANCEL_BARS,
             "min_tp1_atr": C.MIN_TP1_ATR, "cards": not args.no_cards,
@@ -227,8 +256,18 @@ def main(argv=None) -> int:
                 "entry_ema_slope_min": C.ENTRY_MIN_EMA_SLOPE_ATR,
                 "entry_ema_dist_min": C.ENTRY_MIN_EMA_DIST_ATR,
                 "entry_stop_min_dist": C.ENTRY_STOP_MIN_DIST_ATR,
+                "entry_htf_filter": bool(getattr(C, "ENTRY_HTF_FILTER_ENABLED", True)),
+                "entry_htf_min": C.ENTRY_HTF_MIN_SCORE,
+                "entry_max_chase_atr": C.ENTRY_MAX_CHASE_ATR,
+                "entry_limit_max_ext_atr": C.ENTRY_LIMIT_MAX_EXT_ATR,
+                "entry_range_stop_min_dist": C.ENTRY_RANGE_STOP_MIN_DIST_ATR,
+                "entry_range_min_width_atr": C.ENTRY_RANGE_MIN_WIDTH_ATR,
                 "entry_allow_limit": bool(getattr(C, "ENTRY_ALLOW_LIMIT", True)),
                 "ai_close_enabled": bool(getattr(C, "AI_CLOSE_ENABLED", True)),
+                "ai_close_max_abs_r": C.AI_CLOSE_MAX_ABS_R,
+                "ai_close_require_reversal": bool(C.AI_CLOSE_REQUIRE_REVERSAL),
+                "pending_max_placements": C.PENDING_MAX_PLACEMENTS,
+                "pending_cancel_cooldown_bars": C.PENDING_CANCEL_COOLDOWN_BARS,
                 "trail_start": C.TRAIL_START_PROFIT_R, "trail_buffer": C.TRAIL_BUFFER_R,
                 "trail_step": C.TRAIL_MIN_STEP_R, "pending_cancel_bars": C.PENDING_CANCEL_BARS,
                 "min_tp1_atr": C.MIN_TP1_ATR, "cards": not args.no_cards,
