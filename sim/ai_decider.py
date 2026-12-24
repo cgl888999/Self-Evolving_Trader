@@ -163,6 +163,7 @@ class AIDecider:
         self._cards_text = ""
         self._cards_cycle = None
         self._cards_age = 0
+        self._cards_ids: list[str] = []      # 当前冻结卡片对应的卡 id（供反馈归因）
         # 一局内的对话历史（含完整经验卡 + 历次决策）。每根只追加新数据，
         # 使每次请求都是上一次的超集，前缀缓存能覆盖卡片和全部历史。
         self._convo: list[dict] = []
@@ -309,6 +310,7 @@ class AIDecider:
             self._cards_text = ""
             self._cards_cycle = None
             self._cards_age = 0
+            self._cards_ids = []
 
     def _roll_session(self) -> None:
         """会话边界：把本会话轮数记为“上次”，本会话清零。
@@ -351,6 +353,11 @@ class AIDecider:
             if ctx:
                 kwargs['market_context'] = ctx
         text = self.card_provider(cycle, self.around_time, **kwargs) or ""
+        try:
+            from . import cards as _CARDS
+            self._cards_ids = _CARDS.last_picked_ids()
+        except Exception:
+            self._cards_ids = []
         self._cards_text, self._cards_cycle, self._cards_age = text, cycle, 0
         return text
 
@@ -461,15 +468,11 @@ class AIDecider:
             self._cards_text = ""
             self._cards_cycle = None
             self._cards_age = 0
+            self._cards_ids = []
         seq = self._session_seq        # 本次决策归属的会话；请求期间被重置就不算进新会话
         cycle_changed = bool(self._cards_text) and self._cards_cycle != cycle
         cards_text = self._cards_for(cycle)
-        self.last_cards_used = []
-        try:
-            from . import cards as _CARDS
-            self.last_cards_used = _CARDS.last_picked_ids()
-        except Exception:
-            self.last_cards_used = []
+        self.last_cards_used = list(self._cards_ids) if cards_text else []
         state_text = P.state_to_text(state)
         if cards_text:
             state_text = state_text + "\n" + self._cards_hint(state)

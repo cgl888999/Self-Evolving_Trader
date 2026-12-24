@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import threading
+import time
 from pathlib import Path
 
 from . import config as C
@@ -20,7 +22,13 @@ _cache: dict = {"mtime": None, "stats": {}}
 
 
 def stats_file() -> Path:
-    return C.CARDS_DIR / "_feedback.jsonl"
+    name = getattr(C, "CARD_FEEDBACK_FILE", "_feedback.jsonl")
+    p = Path(name)
+    return p if p.is_absolute() else C.CARDS_DIR / p
+
+
+def _archive_dir() -> Path:
+    return C.CARDS_DIR / "feedback_archive"
 
 
 def record_episode(ep: dict) -> int:
@@ -59,50 +67,152 @@ def record_episode(ep: dict) -> int:
         return 0
     path = stats_file()
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as fh:
-            for rec in records:
-                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        with _lock:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as fh:
+                for rec in records:
+                    fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                fh.flush()
+            _cache["mtime"] = None
     except OSError:
         return 0
+    try:
+        _rotate_if_needed()
+    except Exception:
+        pass
     return len(records)
 
 
 def _load_stats() -> dict:
     path = stats_file()
     try:
-        mtime = path.stat().st_mtime
+        st = path.stat()
+        key = (st.st_mtime_ns, st.st_size)
     except OSError:
         return {}
-    if _cache.get("mtime") == mtime and _cache.get("stats"):
-        return _cache["stats"]
-    stats: dict[str, dict] = {}
+    with _lock:
+        if _cache.get("mtime") == key and _cache.get("stats") is not None:
+            return _cache["stats"]
+        stats: dict[str, dict] = {}
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return {}
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            cards = rec.get("cards")
+            if isinstance(cards, str):       # 兼容早期误写成字符串的记录
+                cards = [cards]
+            if not isinstance(cards, (list, tuple)):
+                continue
+            delta = rec.get("delta_R")
+            R = rec.get("R")
+            for cid in cards:
+                if not isinstance(cid, str) or not cid:
+                    continue
+                item = stats.setdefault(cid, {"used": 0, "delta_sum": 0.0, "delta_n": 0,
+                                              "R_sum": 0.0, "R_n": 0})
+                item["used"] += 1
+                if isinstance(delta, (int, float)) and not isinstance(delta, bool) and math.isfinite(delta):
+                    item["delta_sum"] += float(delta)
+                    item["delta_n"] += 1
+                if isinstance(R, (int, float)) and not isinstance(R, bool) and math.isfinite(R):
+                    item["R_sum"] += float(R)
+                    item["R_n"] += 1
+        _cache["mtime"] = key
+        _cache["stats"] = stats
+        return stats
+
+
+def _rotate_if_needed() -> None:
+    """反馈文件过大时轮转归档（不删除），避免无限增长和读文件变慢。"""
+    path = stats_file()
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return
+    limit = int(getattr(C, "CARD_FEEDBACK_MAX_BYTES", 0) or 0)
+    if limit <= 0 or size <= limit:
+        return
+    keep_tail = int(getattr(C, "CARD_FEEDBACK_KEEP_TAIL", 2000) or 0)
+    with _lock:
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return
+        if len(lines) <= keep_tail:
+            return
+        old_lines, tail = lines[:-keep_tail] if keep_tail > 0 else lines, (lines[-keep_tail:] if keep_tail > 0 else [])
+        adir = _archive_dir()
+        adir.mkdir(parents=True, exist_ok=True)
+        target = adir / f"feedback_{int(time.time())}.jsonl"
+        with target.open("w", encoding="utf-8") as fh:
+            fh.write("\n".join(old_lines) + "\n")
+        tmp = path.with_suffix(".jsonl.tmp")
+        with tmp.open("w", encoding="utf-8") as fh:
+            if tail:
+                fh.write("\n".join(tail) + "\n")
+        os.replace(tmp, path)
+        _cache["mtime"] = None
+
+
+def recent_stats(window: int | None = None) -> dict[str, dict]:
+    """按每张卡最近 window 条反馈聚合（平均 ΔR / 使用次数），用于自动淘汰判断。"""
+    path = stats_file()
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except OSError:
         return {}
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            rec = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        delta = rec.get("delta_R")
-        R = rec.get("R")
-        for cid in rec.get("cards") or []:
-            item = stats.setdefault(cid, {"used": 0, "delta_sum": 0.0, "delta_n": 0, "R_sum": 0.0, "R_n": 0})
-            item["used"] += 1
-            if isinstance(delta, (int, float)) and math.isfinite(delta):
-                item["delta_sum"] += float(delta)
-                item["delta_n"] += 1
-            if isinstance(R, (int, float)) and math.isfinite(R):
-                item["R_sum"] += float(R)
-                item["R_n"] += 1
-    _cache["mtime"] = mtime
-    _cache["stats"] = stats
-    return stats
+    n = int(window if window is not None else getattr(C, "CARD_RETIRE_WINDOW", 12) or 12)
+    with _lock:
+        per: dict[str, list] = {}
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            cards = rec.get("cards")
+            if isinstance(cards, str):
+                cards = [cards]
+            if not isinstance(cards, (list, tuple)):
+                continue
+            delta = rec.get("delta_R")
+            if not isinstance(delta, (int, float)) or isinstance(delta, bool) or not math.isfinite(delta):
+                continue
+            for cid in cards:
+                if isinstance(cid, str) and cid:
+                    per.setdefault(cid, []).append(float(delta))
+    out = {}
+    for cid, vals in per.items():
+        tail = vals[-n:] if n > 0 else vals
+        out[cid] = {"n": len(tail), "avg_delta_R": sum(tail) / len(tail) if tail else 0.0}
+    return out
+
+
+def retire_candidates() -> list[dict]:
+    """低效卡候选：最近窗口平均 ΔR 明显为负且样本足够；只返回候选，由 cards.py 归档。"""
+    if not bool(getattr(C, "CARD_EVOLVE_ENABLED", True)):
+        return []
+    min_n = int(getattr(C, "CARD_RETIRE_MIN_USES", 5) or 5)
+    th = float(getattr(C, "CARD_RETIRE_AVG_DELTA_R", -0.3) or -0.3)
+    out = []
+    for cid, st in recent_stats().items():
+        if st["n"] >= min_n and st["avg_delta_R"] <= th:
+            out.append({"card_id": cid, "n": st["n"], "avg_delta_R": round(st["avg_delta_R"], 4)})
+    return out
 
 
 def card_bonus(card_id: str) -> float:
@@ -154,15 +264,18 @@ def card_rows(limit: int = 50) -> list[dict]:
 
 
 def details(limit: int = 30) -> dict:
-    """页面用：汇总 + 明细（附带卡片动作/周期/结果）。"""
+    """页面用：汇总 + 明细（附带卡片动作/周期/结果）。只查有反馈的卡，避免每次读全卡库。"""
     rows = card_rows(limit)
+    if not rows:
+        return {**summary(), "rows": []}
+    want = {r["card_id"] for r in rows}
     meta = {}
     try:
         from . import cards as K
         for cycle in C.CYCLES:
             for c in K.load_cards(cycle):
                 cid = str(c.get("card_id") or "")
-                if cid and cid not in meta:
+                if cid in want and cid not in meta:
                     d = c.get("decision") or {}
                     res = c.get("result") or {}
                     meta[cid] = {"cycle": c.get("cycle", cycle),
@@ -176,5 +289,6 @@ def details(limit: int = 30) -> dict:
 
 
 def reset_cache() -> None:
-    _cache["mtime"] = None
-    _cache["stats"] = {}
+    with _lock:
+        _cache["mtime"] = None
+        _cache["stats"] = {}

@@ -409,6 +409,73 @@ def save_cards(cards: list[dict]):
                 continue
             _write(_card_file(cycle), existing + added)
             maybe_compress(cycle)
+            try:
+                evolve_cards(cycle)
+            except Exception:
+                pass
+
+
+
+
+# ---------- 生产级自动进化：低效卡归档（不删除，可追溯/可回滚） ----------
+
+def _evolve_log_file() -> Path:
+    name = getattr(C, "CARD_EVOLVE_LOG", "_evolve_log.jsonl")
+    p = Path(name)
+    return p if p.is_absolute() else C.CARDS_DIR / p
+
+
+def _log_evolve(rec: dict) -> None:
+    path = _evolve_log_file()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def evolve_cards(cycle: str | None = None) -> dict:
+    """按使用反馈自动归档低效卡：只归档到 compressed_out/<周期>.jsonl 和 evolve 日志，
+    不物理删除；归档后的卡不参与发卡（load_cards 只读活动卡）。返回本轮归档统计。"""
+    result = {"checked": 0, "retired": 0, "cycles": {}}
+    if not bool(getattr(C, "CARD_EVOLVE_ENABLED", True)):
+        return result
+    try:
+        cands = card_feedback.retire_candidates()
+    except Exception:
+        return result
+    if not cands:
+        return result
+    by_id = {c["card_id"]: c for c in cands}
+    cycles = [cycle] if cycle else list(C.CYCLES)
+    with _cards_lock:
+        for cyc in cycles:
+            cards = load_cards(cyc)
+            if not cards:
+                continue
+            doomed, kept = [], []
+            for c in cards:
+                cid = str(c.get("card_id") or "")
+                info = by_id.get(cid)
+                if info is None:
+                    kept.append(c)
+                else:
+                    item = dict(c)
+                    item["_retired"] = {"reason": "feedback_low_delta",
+                                        "n": info["n"], "avg_delta_R": info["avg_delta_R"]}
+                    doomed.append(item)
+            if not doomed:
+                continue
+            _append(_archive_file(cyc), doomed)
+            _write(_card_file(cyc), kept)
+            _log_evolve({"event": "retire", "cycle": cyc,
+                         "cards": [d["card_id"] for d in doomed],
+                         "detail": [{k: d["_retired"][k] for k in ("n", "avg_delta_R")} for d in doomed]})
+            result["cycles"][cyc] = len(doomed)
+            result["retired"] += len(doomed)
+            result["checked"] += len(cards)
+    return result
 
 
 # ---------- 压缩（思路 B：让 AI 选）----------
@@ -435,6 +502,17 @@ def maybe_compress(cycle: str):
         wins = _compress_side(cycle, wins, "正向"); changed = True
     if len(losses) >= C.COMPRESS_TRIGGER:
         losses = _compress_side(cycle, losses, "负向"); changed = True
+    keep_neutral = int(getattr(C, "NEUTRAL_CARD_KEEP", 120) or 0)
+    if keep_neutral > 0 and len(neutral) > keep_neutral:
+        # 中性卡不参与发卡，只保留最新的一部分，旧的归档（不删）
+        neutral_sorted = sorted(neutral, key=lambda c: (c.get("meta") or {}).get("end_time", 0))
+        old_neutral = neutral_sorted[:-keep_neutral]
+        neutral = neutral_sorted[-keep_neutral:]
+        _append(_archive_file(cycle), old_neutral)
+        _log_evolve({"event": "neutral_archive", "cycle": cycle,
+                     "count": len(old_neutral),
+                     "cards": [c.get("card_id") for c in old_neutral]})
+        changed = True
     if changed:
         _write(_card_file(cycle), wins + losses + neutral)
 
@@ -642,7 +720,8 @@ def _card_rank(card: dict, query: dict, prefer_action: str) -> tuple:
     credit = action_credit(card)
     credit_abs = abs(credit) if isinstance(credit, (int, float)) else 0.0
     try:
-        bonus = card_feedback.card_bonus(str(card.get("card_id") or ""))
+        bonus = card_feedback.card_bonus(str(card.get("card_id") or "")) \
+            if getattr(C, "CARD_EVOLVE_ENABLED", True) else 0.0
     except Exception:
         bonus = 0.0
     return (action_rank, attributed, -sim, -credit_abs, -bonus)
@@ -800,17 +879,17 @@ def pick_cards(cycle: str, around_time: int | None = None, market_context: dict 
     side_n = int(C.CARDS_PER_SIDE)
     chosen = (_choose_mix(wins, side_n, query, prefer_action or "", cap)
               + _choose_mix(losses, side_n, query, prefer_action or "", cap))
-    global _LAST_PICKED_IDS
-    _LAST_PICKED_IDS = [str(c.get("card_id", "")) for c in chosen]
+    _picked_local.ids = [str(c.get("card_id", "")) for c in chosen]
     return chosen
 
 
-_LAST_PICKED_IDS: list[str] = []
+# 线程内记录：多市场并行时每个 AI 线程各自 pick_cards / last_picked_ids，不能共用一个全局变量
+_picked_local = threading.local()
 
 
 def last_picked_ids() -> list[str]:
-    """最近一次 pick_cards 发出去的卡片 id 列表（用于效果归因/自动进化）。"""
-    return list(_LAST_PICKED_IDS)
+    """当前线程最近一次 pick_cards 发出去的卡片 id 列表（用于效果归因/自动进化）。"""
+    return list(getattr(_picked_local, "ids", []) or [])
 
 
 def _match_context(card: dict) -> dict:

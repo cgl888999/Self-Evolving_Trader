@@ -275,9 +275,21 @@ def session_key(bar_time: int, symbol: str = "", interval: str = "") -> int:
 
 COMPRESS_TRIGGER = 45          # 某周期盈利卡或亏损卡攒到这个数 -> 压缩一次
 COMPRESS_KEEP = 30            # 压缩后每侧留几张（让 AI 选）
+# 中性卡(ΔR=0/无归因)不参与发卡但会无限增长：超过上限时旧的归档到 compressed_out，只留最新的 N 张
+NEUTRAL_CARD_KEEP = 120
 OVERLAP_EXCLUDE_DAYS = 0        # 0 = 关闭时间窗口排除；>0 时排除与当前局前后各 N 天重叠的卡
 COMPRESSED_OUT_DIR = CARDS_DIR / "compressed_out"   # 被压缩掉的卡归档到这里（不删）
 COMPRESS_LOG = CARDS_DIR / "_compress_log.jsonl"     # 每次压缩记录：留谁删谁+AI理由
+# 生产级经验卡自动进化（只归档、不删除；所有动作写日志便于审计）：
+CARD_FEEDBACK_FILE = "_feedback.jsonl"      # 每步使用效果反馈（位于 CARDS_DIR 下）
+CARD_EVOLVE_ENABLED = True                # 发卡/压缩时自动启用使用反馈加分与低效卡归档
+CARD_RETIRE_MIN_USES = 5                  # 被使用至少这么多次才考虑归档（样本不足不下结论）
+CARD_RETIRE_AVG_DELTA_R = -0.3            # 平均 ΔR 低于此值 -> 判定负贡献
+CARD_RETIRE_STREAK = 3                    # 连续包数（或窗口）判定；当前按“最近反馈窗口”
+CARD_RETIRE_WINDOW = 12                   # 只看每张卡最近 N 条反馈记录
+CARD_FEEDBACK_MAX_BYTES = 8_000_000       # _feedback.jsonl 超过 8MB 自动轮转归档到 feedback_archive/
+CARD_FEEDBACK_KEEP_TAIL = 2000            # 轮转后保留最近多少条
+CARD_EVOLVE_LOG = "_evolve_log.jsonl"      # 自动归档记录（位于 CARDS_DIR 下）
 # 经验卡里的 K 线（大小周期都一样）：共看 CARD_HIST_BARS 根，
 # 最近 CARD_RAW_BARS 根存原始数据(开高低收ema20量)，更早的那几十根只存程序算出的"关键结构"。
 # 决策看的实时行情不受影响,仍是 CONTEXT_BARS/H1_CONTEXT_BARS。

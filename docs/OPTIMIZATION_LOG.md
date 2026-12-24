@@ -4,6 +4,32 @@
 
 ---
 
+## 2026-12-24 生产级经验卡自动进化（归档/轮转/审计）
+
+### 优化了什么
+- **低效卡自动归档**：`sim/card_feedback.py` 新增 `recent_stats(window)`、`retire_candidates()`：按每张卡最近 `CARD_RETIRE_WINDOW=12` 条反馈，统计使用次数和平均 ΔR；当使用次数 ≥ `CARD_RETIRE_MIN_USES=5` 且平均 ΔR ≤ `CARD_RETIRE_AVG_DELTA_R=-0.3` 时判为低效卡。
+- `sim/cards.py` 新增 `evolve_cards(cycle)`：把低效卡从活动卡库移到 `compressed_out/<周期>.jsonl`（带 `_retired` 标记和原因），并写 `_evolve_log.jsonl` 审计；**只归档不物理删除**。`save_cards` 每次写新卡后自动跑压缩 → 自动归档。
+- **反馈文件轮转**：`_feedback.jsonl` 超过 `CARD_FEEDBACK_MAX_BYTES=8MB` 时，旧记录归档到 `knowledge/cards/feedback_archive/feedback_<ts>.jsonl`，文件只保留最近 `CARD_FEEDBACK_KEEP_TAIL=2000` 条。
+- **中性卡上限**：`NEUTRAL_CARD_KEEP=120`：ΔR=0/无归因的中性卡不参与发卡但会无限增长，超限时旧的中性卡归档到 `compressed_out`，保留最新 120 张。
+- **总开关**：`CARD_EVOLVE_ENABLED=True`；关闭后不发反馈 bonus、不自动归档，卡片全部保留。
+- **配置**：`CARD_FEEDBACK_FILE`、`CARD_EVOLVE_LOG` 改为相对文件名（相对 `CARDS_DIR`），换数据目录/测试时不会写错位置。
+- **测试**：新增 `tests/test_card_evolve.py`（低效卡归档不删除、开关关闭不归档、反馈文件轮转）。
+
+### 为什么
+- 经验卡要能长期无人值守运行：旧的/效果差的卡不能越积越多，反馈文件不能无限增长；同时生产环境必须可审计、可回滚（只归档不删除）。
+- 之前只有“按使用反馈加排序分”，没有自动淘汰/归档，卡库会持续膨胀，负面卡长期占据名额。
+
+### 前后对比
+| 项目 | 改前 | 改后 |
+|---|---|---|
+| 低效卡处理 | 永远留在卡库，只排序靠后 | 使用≥5次且平均ΔR≤-0.3 → 自动归档到 compressed_out，写审计日志 |
+| 反馈文件 | 无限追加 | >8MB 自动轮转归档，保留最近 2000 条 |
+| 中性卡 | 无限堆积 | 超 120 张时旧的归档 |
+| 可回滚 | — | 归档文件含 `_retired` 原因和原卡，未物理删除 |
+| 测试 | 307 | 310 passed |
+
+---
+
 ## 2026-12-24 经验卡反馈展示（设置页 CARDS · 经验卡库）
 
 ### 优化了什么
