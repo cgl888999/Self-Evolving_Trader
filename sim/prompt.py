@@ -439,7 +439,7 @@ TP1 平半仓后只能延伸 TP2。没有更远且合理的结构目标就 hold�
 1. 趋势条件：按【客观指标】里的六项趋势条件（三均线依次排列、布林中轨斜率、价格在中轨同侧、近5根方向一致、布林带宽扩张、高低结构）判断，做多/做空必须本方满足至少 {ENTRY_TREND_MIN_SCORE}/6；大周期（程序按主周期自动对应的上一级周期计算，主周期不同时大周期也会变，具体见【客观指标】里的大周期标签）的趋势条件也必须本方满足至少 {ENTRY_HTF_MIN_SCORE}/6；大周期趋势相反/不确认时不做逆势单（大周期数据不足时不拦）。
 2. EMA20 斜率：交易方向上 EMA20 最近5根斜率至少 {ENTRY_MIN_EMA_SLOPE_ATR} 个 ATR（均线走平或反向不做）。
 3. 价格位置：收盘必须在 EMA20 顺势一侧、且距离至少 {ENTRY_MIN_EMA_DIST_ATR} 个 ATR（贴着均线或缠绕区不做）。
-4. 不追已经走完的行情：最近 3 根已沿交易方向走 ≥{ENTRY_MAX_CHASE_ATR} 个 ATR 时，程序会直接拦截所有新开仓（place_stop/place_limit 都不行），必须等回踩或整理后再启动；价格已在近 20 根区间 85% 以外时，只有在先回踩/整理（最近 3 根不是继续沿交易方向拉升）后再启动的二次突破才可做，不追连续拉升/连续下跌。
+4. {CHASE_RULE}
 5. {ENTRY_LIMIT_RULE}
 6. 突破单不要贴脸假突破：place_stop 入场价必须比当前收盘价顺势再远至少 {ENTRY_STOP_MIN_DIST_ATR} 个 ATR（做多 entry ≥ 收盘+{ENTRY_STOP_MIN_DIST_ATR}ATR，做空 entry ≤ 收盘−{ENTRY_STOP_MIN_DIST_ATR}ATR）；震荡区间内这个距离要求提高到至少 {ENTRY_RANGE_STOP_MIN_DIST_ATR} 个 ATR；最近 10 根区间宽度不足 {ENTRY_RANGE_MIN_WIDTH_ATR} 个 ATR 的窄区间/铁丝网禁止挂突破单（等区间扩张或回踩确认）。否则程序会拒绝；等价格真突破这个距离，或突破后回踩确认再挂。
 7. 止损与波动匹配：初始止损距离 |entry−sl| 必须落在【品种止损/ATR 参考】给出的该品种允许 ATR 范围内（不同品种范围不同，程序会按你的最终止损校验并拒绝超界单）。过窄容易被正常波动扫掉，过宽说明止损没有贴合结构；优先把止损放在结构位外侧并落在这个范围内。
@@ -501,7 +501,9 @@ def decide_system() -> str:
     base, high = C.BASE_TF_LABEL, C.HIGH_TF_LABEL
     limit_rule = (f"限价单 place_limit 只在震荡区间边缘、出现明确拒绝 K 线（长影/吞没）并按结构放止损时才允许；"
                   f"趋势周期优先突破确认 place_stop；没有清晰信号就 hold。"
-                  f"收盘距 EMA20 已达 {C.ENTRY_LIMIT_MAX_EXT_ATR:g} ATR 或最近3根已沿交易方向走 ≥{C.ENTRY_MAX_CHASE_ATR:g} ATR 时禁止 place_limit（程序会拒绝）：急涨急跌后不要挂反向限价单接飞刀，等回踩/重新突破确认。"
+                  f"收盘距 EMA20 已达 {C.ENTRY_LIMIT_MAX_EXT_ATR:g} ATR" +
+                  (f" 或最近3根已沿交易方向走 ≥{C.ENTRY_MAX_CHASE_ATR:g} ATR" if float(C.ENTRY_MAX_CHASE_ATR or 0) > 0 else "") +
+                  " 时禁止 place_limit（程序会拒绝）：急涨急跌后不要挂反向限价单接飞刀，等回踩/重新突破确认。"
                   if getattr(C, "ENTRY_ALLOW_LIMIT", True) else
                   "本方案禁止新的限价单 place_limit（程序会直接拒绝）：空仓开新仓只能用 place_stop 突破单；"
                   "没有清晰信号就 hold。")
@@ -517,6 +519,13 @@ def decide_system() -> str:
         if getattr(C, "ENTRY_BREAKOUT_FILTER_ENABLED", True) else
         "当前方案不启用“突破前5根极值”的硬性过滤（不会因为入场价没超过前高/前低而拒绝）；"
         "但仍建议强趋势中优先等价格突破前高/前低或结构位再挂突破单，避免在回调未结束时追单。")
+    chase_rule = (f"不追已经走完的行情：最近 3 根已沿交易方向走 ≥{C.ENTRY_MAX_CHASE_ATR:g} 个 ATR 时，"
+                  f"程序会直接拦截所有新开仓（place_stop/place_limit 都不行），必须等回踩或整理后再启动；"
+                  f"价格已在近 20 根区间 85% 以外时，只有在先回踩/整理（最近 3 根不是继续沿交易方向拉升）"
+                  f"后再启动的二次突破才可做，不追连续拉升/连续下跌。"
+                  if float(getattr(C, "ENTRY_MAX_CHASE_ATR", 3.0) or 0) > 0 else
+                  "追单上限当前已关闭（最近3根大幅拉升/下跌不会由程序拦截）；但仍建议不要追在连续急涨/急跌末端，"
+                  "优先等回踩或整理后的二次启动，价格在近20根区间85%以外的极端位置减少追单。")
     prior_touch_rule = (
         f"入场前看前面 {C.ENTRY_PRIOR_TOUCH_BARS} 根 K 线有没有在同一位置被拒绝过：如果入场价在最近 "
         f"{C.ENTRY_PRIOR_TOUCH_BARS} 根内曾被触及（高低点距入场价 ±{C.ENTRY_PRIOR_TOUCH_ATR:g} ATR 内），"
@@ -529,16 +538,23 @@ def decide_system() -> str:
                         if getattr(C, "AI_CLOSE_ENABLED", True) and getattr(C, "AI_CLOSE_REQUIRE_REVERSAL", True)
                         else (f"（注意：close 有硬性限制：仅当 |浮盈/浮亏|≤{C.AI_CLOSE_MAX_ABS_R:g}R 时才被程序允许，否则会被拒绝。）"
                               if getattr(C, "AI_CLOSE_ENABLED", True) and float(getattr(C, "AI_CLOSE_MAX_ABS_R", 0.3) or 0) > 0 else ""))
+    dist_rule = (f"收盘必须在 EMA20 顺势一侧、且距离至少 {C.ENTRY_MIN_EMA_DIST_ATR:g} 个 ATR（贴着均线或缠绕区不做）。"
+                 if float(C.ENTRY_MIN_EMA_DIST_ATR or 0) > 0 else
+                 "收盘在 EMA20 顺势一侧即可，当前方案不强制最小距离（距 EMA 0.3ATR 的硬门槛已关闭）。")
     text = (DECIDE_SYSTEM
             .replace("{MIN_TP1_ATR}", f"{C.MIN_TP1_ATR:g}")
             .replace("{ENTRY_TREND_MIN_SCORE}", f"{C.ENTRY_TREND_MIN_SCORE:g}")
             .replace("{ENTRY_HTF_MIN_SCORE}", f"{C.ENTRY_HTF_MIN_SCORE:g}")
             .replace("{ENTRY_MIN_EMA_SLOPE_ATR}", f"{C.ENTRY_MIN_EMA_SLOPE_ATR:g}")
             .replace("{ENTRY_MIN_EMA_DIST_ATR}", f"{C.ENTRY_MIN_EMA_DIST_ATR:g}")
+            .replace("3. 价格位置：收盘必须在 EMA20 顺势一侧、且距离至少 "
+                     f"{C.ENTRY_MIN_EMA_DIST_ATR:g} 个 ATR（贴着均线或缠绕区不做）。",
+                     "3. 价格位置：" + dist_rule)
             .replace("{ENTRY_STOP_MIN_DIST_ATR}", f"{C.ENTRY_STOP_MIN_DIST_ATR:g}")
             .replace("{BREAKOUT_RULE}", breakout_rule)
             .replace("{PRIOR_TOUCH_RULE}", prior_touch_rule)
             .replace("{ENTRY_MAX_CHASE_ATR}", f"{C.ENTRY_MAX_CHASE_ATR:g}")
+            .replace("{CHASE_RULE}", chase_rule)
             .replace("{ENTRY_RANGE_STOP_MIN_DIST_ATR}", f"{C.ENTRY_RANGE_STOP_MIN_DIST_ATR:g}")
             .replace("{ENTRY_RANGE_MIN_WIDTH_ATR}", f"{C.ENTRY_RANGE_MIN_WIDTH_ATR:g}")
             .replace("{ENTRY_LIMIT_RULE}", limit_rule)
@@ -552,6 +568,11 @@ def decide_system() -> str:
             .replace("{PENDING_CANCEL_BARS}", f"{C.PENDING_CANCEL_BARS:g}")
             .replace("{PENDING_MAX_PLACEMENTS}", f"{C.PENDING_MAX_PLACEMENTS:g}")
             .replace("{PENDING_CANCEL_COOLDOWN_BARS}", f"{C.PENDING_CANCEL_COOLDOWN_BARS:g}"))
+    if not getattr(C, "ENTRY_HTF_FILTER_ENABLED", True):
+        text = text.replace(
+            "大周期（程序按主周期自动对应的上一级周期计算，主周期不同时大周期也会变，具体见【客观指标】里的大周期标签）的趋势条件也必须本方满足至少 "
+            f"{C.ENTRY_HTF_MIN_SCORE:g}/6；大周期趋势相反/不确认时不做逆势单（大周期数据不足时不拦）。",
+            "大周期只作方向参考，当前方案不强制大周期趋势分门槛（大周期反向时也不由程序拦截）；仍建议优先顺势、别逆大周期强趋势。")
     if not getattr(C, "AI_CLOSE_ENABLED", True):
         text = (text
                 .replace("注意：持仓时可以用 close 按当前收盘价主动平仓（实盘按市价平掉真实持仓），"

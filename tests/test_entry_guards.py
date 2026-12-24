@@ -50,7 +50,9 @@ def _buy_decision(close):
                          close + 3.8, close + 5.8, reason="突破")
 
 
-def test_entry_filter_higher_timeframe_gate_uses_dynamic_label():
+def test_entry_filter_higher_timeframe_gate_uses_dynamic_label(monkeypatch):
+    monkeypatch.setattr(C, "ENTRY_HTF_FILTER_ENABLED", True)
+    monkeypatch.setattr(C, "ENTRY_HTF_MIN_SCORE", 3)
     good = market_setup.evaluate(_trend_df(up=True))
     bear_htf = market_setup.evaluate(_trend_df(up=False))
     neutral_htf = {"bull_count": 1, "bear_count": 1, "ema_dist_atr": 0.0,
@@ -65,6 +67,7 @@ def test_entry_filter_higher_timeframe_gate_uses_dynamic_label():
 
 
 def test_entry_filter_chase_and_limit_overextension(monkeypatch):
+    monkeypatch.setattr(C, "ENTRY_MAX_CHASE_ATR", 2.0)
     good = market_setup.evaluate(_trend_df(up=True))
     atr = good["atr"]
     chase = {"bull_count": 5, "bear_count": 5, "ema_slope_atr": 1.0, "ema_dist_atr": 1.0,
@@ -118,6 +121,8 @@ def test_entry_filter_range_cycle_stricter_stop_and_narrow_range():
 
 
 def test_engine_htf_filter_blocks_when_higher_timeframe_not_confirmed(monkeypatch):
+    monkeypatch.setattr(C, "ENTRY_HTF_FILTER_ENABLED", True)
+    monkeypatch.setattr(C, "ENTRY_HTF_MIN_SCORE", 3)
     df = _trend_df(up=True)
     j = 80
     htf = _trend_df(up=False)
@@ -132,6 +137,8 @@ def test_engine_htf_filter_blocks_when_higher_timeframe_not_confirmed(monkeypatc
 
 def test_engine_htf_filter_uses_current_thread_timeframe_label(monkeypatch):
     """主周期换成 1h 时，大周期标签动态变成 4h，而不是写死 H1。"""
+    monkeypatch.setattr(C, "ENTRY_HTF_FILTER_ENABLED", True)
+    monkeypatch.setattr(C, "ENTRY_HTF_MIN_SCORE", 3)
     C.set_timeframe("1h")
     try:
         assert C.BASE_TF_LABEL == "1h" and C.HIGH_TF_LABEL == "4h"
@@ -284,3 +291,13 @@ def test_entry_filter_rejects_prior_touch_rejection_at_entry():
     ok, why = entry_filter.check(touched_buy_side, "sell", action="place_stop",
                                  entry=99.0, close=99.8)
     assert not ok and "反向收回" in why and "支撑" in why
+
+
+def test_entry_filter_chase_can_be_disabled():
+    good = market_setup.evaluate(_trend_df(up=True))
+    atr = good["atr"]
+    chase = {"bull_count": 5, "bear_count": 5, "ema_slope_atr": 1.0, "ema_dist_atr": 1.0,
+             "ret3_atr": 3.27, "atr": atr}
+    assert float(C.ENTRY_MAX_CHASE_ATR or 0) == 0.0   # 当前默认关闭追单上限
+    assert entry_filter.check(chase, "buy", action="place_stop",
+                              entry=3300 + 0.8 * atr, close=3300.0) == (True, "")

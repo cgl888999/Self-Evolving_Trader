@@ -61,6 +61,8 @@ def test_entry_filter_requires_trend_slope_and_distance(monkeypatch):
     # 这里验证严格阈值下的行为；默认配置为了增加笔数已放宽趋势/斜率门槛
     monkeypatch.setattr(C, "ENTRY_TREND_MIN_SCORE", 3)
     monkeypatch.setattr(C, "ENTRY_MIN_EMA_SLOPE_ATR", 0.3)
+    monkeypatch.setattr(C, "ENTRY_MIN_EMA_DIST_ATR", 0.3)
+    monkeypatch.setattr(C, "ENTRY_STOP_MIN_DIST_ATR", 0.3)
     good = market_setup.evaluate(_trend_df(up=True))
     assert entry_filter.check(good, "buy") == (True, "")
     ok, why = entry_filter.check(good, "sell")

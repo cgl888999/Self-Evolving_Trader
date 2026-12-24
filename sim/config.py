@@ -151,10 +151,10 @@ ENTRY_FILTER_ENABLED = True
 # 26/31 笔约 73%/68%、+17.0/+17.4R；距 EMA20 保持 0.3 不动。
 ENTRY_TREND_MIN_SCORE = 1          # 趋势六条件里本方至少满足几项（降低以增加交易笔数）
 ENTRY_MIN_EMA_SLOPE_ATR = 0.0      # EMA20 斜率门槛（0=不拦截，由突破前5根极值承担强度确认）
-ENTRY_MIN_EMA_DIST_ATR = 0.3       # 收盘距 EMA20（顺势侧，ATR 倍数），保持 0.3
+ENTRY_MIN_EMA_DIST_ATR = 0.0       # 收盘距 EMA20 门槛（0=不拦截；复盘 0.3→0 订单 29→35、总R还小幅上升）
 # 突破单入场价必须比当前收盘顺势再远至少这么多 ATR：贴着脸的“微突破”假突破概率高
 # （实盘 80 笔统计：入场距收盘 >=0.7ATR 命中率 41%，<0.3ATR 只有 14~18%；S4: 0.3）。
-ENTRY_STOP_MIN_DIST_ATR = 0.3
+ENTRY_STOP_MIN_DIST_ATR = 0.2      # 突破单入场距收盘最小 ATR（0.3→0.2，复盘订单 35→38）
 # 是否允许空仓新挂限价单 place_limit。实盘 80 笔统计里限价单 TP1 命中率只有 16%（突破单 30%），
 # S4 回测里唯一一笔限价单也亏 -0.73R；实验方案 S9_stop_only 会把它设为 False 只允许突破单。
 ENTRY_ALLOW_LIMIT = True
@@ -169,8 +169,9 @@ AI_CLOSE_REQUIRE_REVERSAL = True
 # 大周期趋势确认（主周期的上一级周期：15m→H1、5m→30m、1h→4h、4h→1d 等，由 C.HIGH_TF_LABEL 动态决定，
 # 不是写死 H1）：做多/做空时大周期六条件本方也必须至少满足 ENTRY_HTF_MIN_SCORE/6；
 # 大周期数据不足（比如测试的小样本/历史还没攒够）时不拦截。
-ENTRY_HTF_FILTER_ENABLED = True
-ENTRY_HTF_MIN_SCORE = 2           # 大周期六条件本方至少满足几项（3→2，配合突破过滤增加入场）
+# 大周期确认：用户选择“关闭大周期确认”方案以增加订单（复盘 38→48 笔、总R +27.06→+30.83R）
+ENTRY_HTF_FILTER_ENABLED = False
+ENTRY_HTF_MIN_SCORE = 2           # 仅开关为 True 时生效
 # 顺势突破必须真正突破前面的 K 线（复盘：最终 33 笔里，place_stop 入场价高于前 5 根高点的单子
 # 胜率/盈亏比明显更高；11 笔 9 胜 +12.22R、盈亏比 4.41，其余 22 笔几乎不赚）。
 # 规则：place_stop 做多入场价必须高于前 5 根最高价至少该 ATR 倍数；做空低于前 5 根最低价至少该倍数；
@@ -185,15 +186,15 @@ ENTRY_BREAKOUT_MIN_PRIOR_ATR = 0.25  # 仅开关为 True 时生效
 # 复盘（当前放宽配置 52 笔）：去掉这类订单后 31 笔、胜率 74%、总R +21.84R、回撤 -2.74R
 # （原 52 笔 57.7%、+14.80R、回撤 -6.37R）。
 ENTRY_PRIOR_TOUCH_FILTER_ENABLED = True
-ENTRY_PRIOR_TOUCH_BARS = 30
-ENTRY_PRIOR_TOUCH_ATR = 0.1
+ENTRY_PRIOR_TOUCH_BARS = 10       # 回看前面最近 10 根 K 线（原 30）
+ENTRY_PRIOR_TOUCH_ATR = 0.15      # 入场价 ±0.15 ATR 内算触及（原 0.1）
 ENTRY_PRIOR_TOUCH_REJECT_ATR = 0.2
 # 追单限制：最近 3 根已沿交易方向走 >= ENTRY_MAX_CHASE_ATR 个 ATR 时禁止新开仓（突破/限价都拦），
 # 避免在急跌/急拉末端接飞刀或追高（ep9 入场前 3 根已走 3.27 ATR）。
 # 复盘：已有“突破前5根极值”确认趋势/突破后，把追单上限从 2.0 放宽到 3.0 可以多接回
 # 强趋势确认单（DAX +2.14R）：18→19 笔、胜率 72.2%→73.7%、总R +11.83→+13.97R、
 # 盈亏比 1.76→1.87、回撤不变；再放宽到 10 只多 2 笔但胜率/回撤变差。
-ENTRY_MAX_CHASE_ATR = 3.0
+ENTRY_MAX_CHASE_ATR = 0.0        # 0 = 关闭追单上限（用户要求：关闭追单限制以增加订单）
 # 限价单过度延伸保护：|收盘距 EMA20| >= ENTRY_LIMIT_MAX_EXT_ATR 时禁止 place_limit（0=不限）。
 ENTRY_LIMIT_MAX_EXT_ATR = 2.0
 # 震荡区间里的突破单额外要求：入场价距收盘至少 ENTRY_RANGE_STOP_MIN_DIST_ATR 个 ATR；
