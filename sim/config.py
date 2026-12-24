@@ -219,6 +219,13 @@ ENTRY_PRIOR_TOUCH_REJECT_ATR = 0.2
 ENTRY_MAX_CHASE_ATR = 0.0        # 0 = 关闭追单上限（用户要求：关闭追单限制以增加订单）
 # 限价单过度延伸保护：|收盘距 EMA20| >= ENTRY_LIMIT_MAX_EXT_ATR 时禁止 place_limit（0=不限）。
 ENTRY_LIMIT_MAX_EXT_ATR = 2.0
+# 回调限价单企稳要求：place_limit 是“等回调到位再进”，必须等价格在决策K线上企稳才允许挂：
+# 做多要求最新已收盘K线收在当根振幅上半区（last_close_pos >= 0.5），做空要求收在下半区（<=0.5）；
+# 还在收最低/最高的趋势K线里直接挂限价单属于“接飞刀”。复盘：历史 26 笔限价单里满足企稳的
+# 13 笔合计 +2.48R，不满足的 13 笔 -5.66R；当前规则保留的 11 笔里满足的 5 笔 +5.88R，
+# 不满足的 6 笔 -0.38R。
+ENTRY_LIMIT_REQUIRE_STABLE = True
+ENTRY_LIMIT_STABLE_CLOSE_POS = 0.5
 # 震荡区间里的突破单额外要求：入场价距收盘至少 ENTRY_RANGE_STOP_MIN_DIST_ATR 个 ATR；
 # 最近 10 根高低区间宽度 < ENTRY_RANGE_MIN_WIDTH_ATR 个 ATR 的窄区间/铁丝网禁止挂突破单。
 # 复盘回放：0.5 会误杀 S4 最好的一单 ep8（+1.96R，AI 判为震荡区间但 H1 6/6 强共振、回踩后启动，

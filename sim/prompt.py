@@ -441,6 +441,7 @@ TP1 平半仓后只能延伸 TP2。没有更远且合理的结构目标就 hold�
 3. 价格位置：收盘必须在 EMA20 顺势一侧、且距离至少 {ENTRY_MIN_EMA_DIST_ATR} 个 ATR（贴着均线或缠绕区不做）。
 4. {CHASE_RULE}
 5. {ENTRY_LIMIT_RULE}
+   回调单企稳：place_limit 做多要求最新K线收盘位置（收盘在当根高低点区间中的百分比）≥ {ENTRY_LIMIT_STABLE_CLOSE_POS}，做空要求 ≤ {1-ENTRY_LIMIT_STABLE_CLOSE_POS}；没企稳就先 hold，等收出下影/阳线（空头为上影/阴线）回到顺势半边再挂，不要在还在下跌/上涨的K线里直接挂回调单。
 6. 突破单不要贴脸假突破：place_stop 入场价必须比当前收盘价顺势再远至少 {ENTRY_STOP_MIN_DIST_ATR} 个 ATR（做多 entry ≥ 收盘+{ENTRY_STOP_MIN_DIST_ATR}ATR，做空 entry ≤ 收盘−{ENTRY_STOP_MIN_DIST_ATR}ATR）；震荡区间内这个距离要求提高到至少 {ENTRY_RANGE_STOP_MIN_DIST_ATR} 个 ATR；最近 10 根区间宽度不足 {ENTRY_RANGE_MIN_WIDTH_ATR} 个 ATR 的窄区间/铁丝网禁止挂突破单（等区间扩张或回踩确认）。否则程序会拒绝；等价格真突破这个距离，或突破后回踩确认再挂。
 7. 止损与波动匹配：初始止损距离 |entry−sl| 必须落在【品种止损/ATR 参考】给出的该品种允许 ATR 范围内（不同品种范围不同，程序会按你的最终止损校验并拒绝超界单）。过窄容易被正常波动扫掉，过宽说明止损没有贴合结构；优先把止损放在结构位外侧并落在这个范围内。
 8. {BREAKOUT_RULE}
@@ -501,6 +502,8 @@ def decide_system() -> str:
     """逐根决策的 system（seed + 规则），周期/参数替换后逐字稳定，可作缓存前缀。"""
     base, high = C.BASE_TF_LABEL, C.HIGH_TF_LABEL
     limit_rule = (f"限价单 place_limit 只在震荡区间边缘、出现明确拒绝 K 线（长影/吞没）并按结构放止损时才允许；"
+                  f"回调限价单必须先等价格企稳：最新已收盘K线要收在当根振幅的顺势半边（做多收在上半区、做空收在下半区），"
+                  f"还在收在最低/最高的趋势K线里直接挂限价单会被程序拒绝（接飞刀）；"
                   f"趋势周期优先突破确认 place_stop；没有清晰信号就 hold。"
                   f"收盘距 EMA20 已达 {C.ENTRY_LIMIT_MAX_EXT_ATR:g} ATR" +
                   (f" 或最近3根已沿交易方向走 ≥{C.ENTRY_MAX_CHASE_ATR:g} ATR" if float(C.ENTRY_MAX_CHASE_ATR or 0) > 0 else "") +
@@ -559,6 +562,7 @@ def decide_system() -> str:
             .replace("{ENTRY_RANGE_STOP_MIN_DIST_ATR}", f"{C.ENTRY_RANGE_STOP_MIN_DIST_ATR:g}")
             .replace("{ENTRY_RANGE_MIN_WIDTH_ATR}", f"{C.ENTRY_RANGE_MIN_WIDTH_ATR:g}")
             .replace("{ENTRY_LIMIT_RULE}", limit_rule)
+            .replace("{ENTRY_LIMIT_STABLE_CLOSE_POS}", f"{getattr(C, 'ENTRY_LIMIT_STABLE_CLOSE_POS', 0.5):g}")
             .replace("{CLOSE_ACTION_RULE}", close_rule)
             .replace("{CLOSE_GUARD_NOTE}", close_guard_note)
             .replace("{TRAIL_START_PROFIT_R}", f"{C.TRAIL_START_PROFIT_R:g}")

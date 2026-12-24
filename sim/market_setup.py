@@ -134,6 +134,7 @@ def evaluate(df: pd.DataFrame | None) -> dict:
         close = pd.to_numeric(d["close"], errors="coerce")
         high = pd.to_numeric(d["high"], errors="coerce")
         low = pd.to_numeric(d["low"], errors="coerce")
+        open_series = pd.to_numeric(d["open"], errors="coerce") if "open" in d.columns else None
         if close.tail(5).isna().any() or high.tail(5).isna().any() or low.tail(5).isna().any():
             return {}
         atr = _atr_from_frame(d, close, high, low)
@@ -176,6 +177,15 @@ def evaluate(df: pd.DataFrame | None) -> dict:
         if prior5_high is not None:
             out["prior5_high"] = round(prior5_high, 6)
             out["prior5_low"] = round(prior5_low, 6)
+        # 最后一根决策K线的形态：收盘在当根振幅中的位置（0=最低，1=最高）和实体/振幅，
+        # 用于判断“回调单是否已经企稳”（不在还在下跌的阴线里直接挂限价单）。
+        try:
+            last_h = float(high.iloc[-1]); last_l = float(low.iloc[-1]); last_o = float(open_series.iloc[-1]) if open_series is not None else float(close.iloc[-1])
+            rng = last_h - last_l
+            out["last_close_pos"] = round((close_now - last_l) / rng, 4) if rng > 0 else 0.5
+            out["last_body_atr"] = round((close_now - last_o) / atr, 4)
+        except Exception:
+            pass
         # 最近 50 根（不含当前决策K线）的高/低/收，供入场“前 N 根触位拒绝”过滤使用。
         n_prior = min(50, len(d) - 1)
         if n_prior > 0:

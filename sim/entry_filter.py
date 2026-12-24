@@ -101,6 +101,18 @@ def check(setup: dict | None, side: str, *, action: str = "",
             return False, (f"距 EMA20 {float(dist):+.2f} ATR 已达极端（|x|≥{max_ext:g}），"
                            f"禁止限价单：急涨急跌后不挂反向限价接飞刀，等回踩/重新突破确认")
 
+    # 回调限价单企稳要求：价格要已经止跌/止涨（决策K线收盘回到振幅顺势半边）才允许挂限价单。
+    if act == "place_limit" and getattr(C, "ENTRY_LIMIT_REQUIRE_STABLE", True):
+        pos = setup.get("last_close_pos")
+        if pos is not None:
+            need = float(getattr(C, "ENTRY_LIMIT_STABLE_CLOSE_POS", 0.5) or 0.5)
+            if side == "buy" and float(pos) < need - 1e-9:
+                return False, (f"回调限价单要求企稳：最新K线收盘在振幅下沿（位置 {float(pos):.2f}"
+                               f"< {need:g}），还在下跌未止跌；等收出下影/阳线回到上半区再挂")
+            if side == "sell" and float(pos) > 1.0 - need + 1e-9:
+                return False, (f"回调限价单要求企稳：最新K线收盘在振幅上沿（位置 {float(pos):.2f}"
+                               f"> {1.0 - need:g}），还在上涨未止涨；等收出上影/阴线回到下半区再挂")
+
     if act == "place_stop" and cyc == "震荡区间":
         width = setup.get("range10_width_atr")
         min_width = float(getattr(C, "ENTRY_RANGE_MIN_WIDTH_ATR", 1.2) or 0.0)
