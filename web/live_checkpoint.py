@@ -1,13 +1,21 @@
 """实时模拟局的本地检查点。只序列化数据，不保存客户端、回调或凭据。"""
 import gzip
 import json
+import logging
 import os
 import re
+import threading
+import time
+import uuid
 from dataclasses import asdict
 
 import pandas as pd
 
 from sim.engine import Episode, EpisodeState, ExecutionCosts, Order, Position, ZonePlan
+
+_LOG = logging.getLogger(__name__)
+_WRITE_LOCK = threading.Lock()   # 同进程内 worker / 交易桥接 / HTTP 线程写检查点必须串行
+_REPLACE_ATTEMPTS = 6
 
 
 FIELDS = ('episode_id', 'done', 'skip_events', 'skip_count', 'skip_left', 'active',
@@ -20,16 +28,54 @@ AI_FIELDS = ('around_time', 'last_cycle', 'usage', 'symbol', 'interval',
              '_last_extra', '_last_pivots', '_last_state')
 
 
+def _replace_or_fallback(tmp, path, raw):
+    """把 tmp 原子替换成目标；Windows 上被占用（WinError 5/32）时退避重试。
+
+    常见占用来源：杀软扫描刚写完的文件、另一个线程/进程正打开目标或旧的共用 .tmp。
+    重试耗尽后退回直接覆写目标（非原子，但保证存档能落盘），仍失败才抛出原错误。
+    """
+    delay = 0.02
+    last = None
+    for attempt in range(_REPLACE_ATTEMPTS):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError as exc:
+            last = exc
+            if attempt + 1 >= _REPLACE_ATTEMPTS:
+                break
+            time.sleep(delay)
+            delay = min(0.3, delay * 2)
+    try:
+        with path.open('wb') as f:
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        _LOG.warning("检查点原子替换被占用（%s），已改为直接覆写：%s", last, path)
+    except OSError:
+        raise last
+
+
 def write(path, data):
     raw = json.dumps(data, ensure_ascii=False, default=lambda x: x.item()).encode('utf-8')
     if path.suffix == '.gz':
         raw = gzip.compress(raw, compresslevel=1)
-    tmp = path.with_suffix(path.suffix + '.tmp')
-    with tmp.open('wb') as f:
-        f.write(raw)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    # 每次写用独立临时文件名（pid+uuid）：旧实现固定叫 <path>.tmp，多线程并发写时
+    # 一边 os.replace 一边另一个线程还开着同一个 tmp，Windows 直接报 WinError 5。
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    with _WRITE_LOCK:
+        try:
+            with tmp.open('wb') as f:
+                f.write(raw)
+                f.flush()
+                os.fsync(f.fileno())
+            _replace_or_fallback(tmp, path, raw)
+        finally:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
 
 
 def snapshot(engine):

@@ -1211,6 +1211,7 @@ def _apply_decision(dec: BarDecision, state: EpisodeState, ref_price: float | No
                 # 1) 浮盈达到门槛才允许移动；2) 新止损至少给现价留缓冲；
                 # 3) 每次至少上移一个最小步长，避免每根 K 线挪一点点被正常回调扫掉。
                 trail_err = None
+                clamp_note = None
                 if ref_price is not None and ref_price > 0:
                     risk = float(getattr(p, 'initial_risk', 0) or state.risk or 0)
                     if risk > 0:
@@ -1224,19 +1225,29 @@ def _apply_decision(dec: BarDecision, state: EpisodeState, ref_price: float | No
                         if profit_r < start_r - 1e-9:
                             trail_err = (f'浮盈 {profit_r:.2f}R 不足 {start_r:g}R，'
                                          f'暂不移动止损')
-                        elif locked_new > max_lock + 1e-9:
-                            trail_err = (f'新止损锁利 {locked_new:.2f}R 超过上限 {max(0.0, max_lock):.2f}R'
-                                         f'（需给现价留 {buffer_r:g}R 回撤缓冲）')
-                        elif locked_new - locked_old < step_r - 1e-9:
-                            trail_err = (f'每次移动至少 {step_r:g}R'
-                                         f'（本次仅 {locked_new - locked_old:.2f}R）')
+                        else:
+                            # 报得比“现价留 buffer”上限还紧时不再整单作废：AI 常只多报
+                            # 0.01~0.02R，整单拒绝会让止损卡在原地、利润一路回吐；
+                            # 改为夹到当前允许的最高锁利位，夹紧后仍不满足最小步长才拒绝。
+                            if locked_new > max_lock + 1e-9:
+                                clamped_lock = max(0.0, max_lock)
+                                clamped_sl = p.entry + direction * clamped_lock * risk
+                                clamp_note = (f'新止损锁利 {locked_new:.2f}R 超过上限 '
+                                              f'{clamped_lock:.2f}R（需给现价留 {buffer_r:g}R 回撤缓冲），'
+                                              f'已夹到上限')
+                                sl_new = clamped_sl
+                                locked_new = clamped_lock
+                            if locked_new - locked_old < step_r - 1e-9:
+                                trail_err = (f'每次移动至少 {step_r:g}R'
+                                             f'（本次仅 {locked_new - locked_old:.2f}R）'
+                                             + (f'；{clamp_note}' if clamp_note else ''))
                 if trail_err:
                     notes.append(trail_err)
                 else:
                     old_sl = p.sl
                     p.sl = sl_new
                     dec.sl = sl_new
-                    notes.append(f'止损 {old_sl} → {sl_new}')
+                    notes.append((clamp_note + '；' if clamp_note else '') + f'止损 {old_sl} → {sl_new}')
         # 止盈：先处理远端，允许一次将两个目标一起外移，但不自动移动未指定的目标。
         for field in ('tp2', 'tp1'):
             price = requested[field]

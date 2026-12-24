@@ -1,5 +1,9 @@
 from unittest.mock import Mock
 
+import gzip
+import json
+import threading
+
 import pandas as pd
 import pytest
 
@@ -127,3 +131,69 @@ def test_incremental_conversation_roundtrip(market):
     assert e2.ai._convo_cards == "CARD"
     assert e2.ai._convo_bars == 2
     assert e2.ai._cards_text == "CARD"      # 重启后直接复用卡片块，保住缓存前缀
+
+
+# ---------------- 检查点写入健壮性（Windows WinError 5 / 并发写） ----------------
+
+def test_checkpoint_write_retries_when_replace_denied(tmp_path, monkeypatch):
+    """os.replace 偶发被占用（WinError 5）要退避重试，不能一次失败就丢存档。"""
+    from web import live_checkpoint as ck
+    path = tmp_path / ".active_m56.json.gz"
+    real_replace = ck.os.replace
+    calls = {"n": 0}
+
+    def flaky(src, dst):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise PermissionError(13, "拒绝访问", str(dst))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(ck.os, "replace", flaky)
+    sleeps = []
+    monkeypatch.setattr(ck.time, "sleep", lambda s: sleeps.append(s))
+    ck.write(path, {"ok": 1})
+    assert calls["n"] == 3 and len(sleeps) == 2
+    assert json.loads(gzip.decompress(path.read_bytes())) == {"ok": 1}
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_checkpoint_write_falls_back_to_direct_write(tmp_path, monkeypatch):
+    """os.replace 一直拒绝访问时退回直接覆写，保证存档仍能落盘。"""
+    from web import live_checkpoint as ck
+    path = tmp_path / ".active.json.gz"
+
+    def deny(src, dst):
+        raise PermissionError(5, "拒绝访问", str(dst))
+
+    monkeypatch.setattr(ck.os, "replace", deny)
+    monkeypatch.setattr(ck.time, "sleep", lambda s: None)
+    ck.write(path, {"ok": 2})
+    assert json.loads(gzip.decompress(path.read_bytes())) == {"ok": 2}
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_checkpoint_concurrent_writes_do_not_collide(tmp_path):
+    """多个线程（worker/交易桥接/HTTP）同时写同一检查点不能互相踩 tmp 文件报 WinError 5。"""
+    from web import live_checkpoint as ck
+    path = tmp_path / ".active_m56.json.gz"
+    n = 8
+    barrier = threading.Barrier(n)
+    errors = []
+
+    def worker(k):
+        try:
+            barrier.wait(timeout=5)
+            for i in range(10):
+                ck.write(path, {"worker": k, "i": i, "pad": "x" * 5000})
+        except Exception as exc:      # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(k,)) for k in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert errors == []
+    data = json.loads(gzip.decompress(path.read_bytes()))
+    assert data["worker"] in range(n) and data["pad"] == "x" * 5000
+    assert not list(tmp_path.glob("*.tmp"))

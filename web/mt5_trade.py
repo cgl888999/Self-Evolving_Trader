@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import collections
+import datetime as _dt
 import inspect
 import json
 import logging
@@ -163,7 +164,10 @@ def _record_error(op, error, *, retcode=None, request=None, symbol=None, ticket=
     if request is not None:
         item["request"] = request
     _errors.append(item)
-    _LOG.warning("MT5 %s 失败：%s（retcode=%s）", op, error, retcode)
+    text = str(error)
+    if retcode is not None and f"retcode={retcode}" not in text:
+        text = f"{text}（retcode={retcode}）"
+    _LOG.warning("MT5 %s 失败：%s", op, text)
 
 
 def _fail(op, error, *, retcode=None, request=None, comment="", ticket=None, symbol=None):
@@ -1193,6 +1197,65 @@ def open_positions(magic=None):
     return out
 
 
+def position_close_deal(ticket, days=3):
+    """查某笔持仓在券商侧**最后一次平仓成交**的真实价格（按 position_id 归并）。
+
+    券商侧止盈/止损把仓位打掉后，桥接回灌模拟局要用真实成交价记账，不能拿当前
+    K 线收盘价凑合（差几个点，R 就不准了）。同一仓位可能先平过半仓（TP1）最后再
+    平剩余，这里只取时间最新的一组平仓成交，多条同秒成交按手数加权。
+    返回 {'price','time','volume','profit','reason','ticket'}；查不到或接口不可用
+    返回 None（调用方回退原逻辑），不抛异常。
+    """
+    ticket = _opt_int(ticket)
+    if not ticket or ticket <= 0:
+        return None
+    try:
+        with _lock:
+            mt5 = terminal()
+            hist = getattr(mt5, "history_deals_get", None)
+            if hist is None:
+                return None
+            # history_deals_get 按券商服务器时间解释入参，两头各放宽 14h 覆盖时区差
+            now = _dt.datetime.now()
+            pad = _dt.timedelta(hours=14)
+            start = now - _dt.timedelta(days=max(1, int(days or 3))) - pad
+            end = now + pad
+            deals = hist(start, end) or []
+    except Exception:
+        return None
+    closers = []
+    for deal in deals:
+        pid = _int_field(deal, "position_id", 0) or 0
+        if not pid:
+            pid = _int_field(deal, "order", 0) or 0
+        if pid != ticket:
+            continue
+        if _int_field(deal, "entry", -1) == 0:      # DEAL_ENTRY_IN：开仓成交
+            continue
+        price = _float_field(deal, "price", 0.0)
+        if not math.isfinite(price) or price <= 0:
+            continue
+        closers.append(deal)
+    if not closers:
+        return None
+    last_t = max(_int_field(d, "time", 0) for d in closers)
+    last = [d for d in closers if _int_field(d, "time", 0) == last_t]
+    vol = sum(max(0.0, _float_field(d, "volume", 0.0)) for d in last)
+    if vol > 0:
+        price = sum(_float_field(d, "price", 0.0) * max(0.0, _float_field(d, "volume", 0.0))
+                    for d in last) / vol
+    else:
+        price = _float_field(last[-1], "price", 0.0)
+    return {
+        "price": float(price),
+        "time": int(last_t),
+        "volume": round(float(vol), 8),
+        "profit": round(sum(_float_field(d, "profit", 0.0) for d in last), 2),
+        "reason": _int_field(last[-1], "reason", 0) or 0,
+        "ticket": ticket,
+    }
+
+
 # ---------------------------------------------------------------- 发送与结果
 
 def _retcode_text(rc):
@@ -1497,6 +1560,18 @@ def cancel_order(ticket):
                 "comment": _clip(_field(order, "comment", "") or "CXL"),
             }
             res = _send_simple(mt5, request)
+            rc = _int_field(res, "retcode", -1)
+            if rc not in (10008, 10009) and _find_order(mt5, ticket) is None:
+                # 并发 race：发撤单前这笔挂单刚好成交 / 被券商撤掉 / 过期，order_send 会回
+                # 10013 Invalid request。挂单确实已经不在了就按幂等成功收尾，不记错误日志。
+                return {
+                    "ok": True,
+                    "ticket": ticket,
+                    "retcode": rc,
+                    "comment": "order already absent",
+                    "request": request,
+                    "error": None,
+                }
             return _finish("cancel_order", res, request, {10008, 10009},
                            fallback_ticket=ticket, symbol=symbol)
     except Exception as exc:

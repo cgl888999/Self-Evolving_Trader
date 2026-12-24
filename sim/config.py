@@ -265,7 +265,8 @@ SYMBOL_ATR_RULES_ENABLED = True
 # 移动止损的节奏（盈利后慢慢上移，不要过早/过频把赢单砍成小赚）：
 # - 浮盈不足 TRAIL_START_PROFIT_R 不动止损；
 # - 新止损最多锁住「当前浮盈 - TRAIL_BUFFER_R」，始终给现价留一段回撤缓冲；
-# - 每次至少上移 TRAIL_MIN_STEP_R 才改（程序硬性校验，不满足就拒绝这次 modify）。
+#   报得比上限还紧时不整单作废，程序自动夹到上限（max_lock）再执行；
+# - 每次至少上移 TRAIL_MIN_STEP_R 才改（夹紧后仍不够步长才拒绝这次 modify）。
 TRAIL_START_PROFIT_R = 0.5
 TRAIL_BUFFER_R = 0.5
 TRAIL_MIN_STEP_R = 0.25

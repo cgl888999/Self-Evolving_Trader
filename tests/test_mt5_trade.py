@@ -54,6 +54,9 @@ class FakeMT5:
         self.positions_error = False
         self.accept_fill = None     # 设了就只接受这种 type_filling，其余返回 INVALID_FILL
         self.check_result = None
+        self.deals = []             # history_deals_get 返回的成交记录（假）
+        self.remove_race = False    # 撤单时挂单刚好消失（返回 10013 Invalid request）
+        self.remove_fail = False    # 撤单确实失败（挂单还在，返回 10013 Invalid request）
         self._next_ticket = 1000
         self._last_error = (0, "ok")
 
@@ -140,6 +143,9 @@ class FakeMT5:
             items = [p for p in items if p.ticket == int(ticket)]
         return items
 
+    def history_deals_get(self, start=None, end=None):
+        return list(self.deals)
+
     def _ticket(self):
         self._next_ticket += 1
         return self._next_ticket
@@ -209,6 +215,12 @@ class FakeMT5:
                                    order=pos.ticket, deal=0)
         if action == self.TRADE_ACTION_REMOVE:
             order = next((o for o in self.orders if o.ticket == int(request["order"])), None)
+            if self.remove_race:
+                if order is not None:
+                    self.orders.remove(order)       # 下单瞬间刚好成交/被撤，挂单已不在
+                return SimpleNamespace(retcode=10013, comment="Invalid request", order=0, deal=0)
+            if self.remove_fail:
+                return SimpleNamespace(retcode=10013, comment="Invalid request", order=0, deal=0)
             if order is None:
                 return SimpleNamespace(retcode=10013, comment="Order not found", order=0, deal=0)
             self.orders.remove(order)
@@ -602,6 +614,36 @@ class MT5TradeTests(unittest.TestCase):
         again = mt5_trade.close_position(pos_ticket)
         self.assertTrue(again["ok"])
 
+    def test_cancel_order_race_returns_ok_without_error_log(self):
+        """撤单瞬间挂单刚好成交/消失（10013 Invalid request）：按幂等成功，不刷错误日志。"""
+        magic = mt5_trade.magic_for("XAUUSD", "15m")
+        res = mt5_trade.place_pending("XAUUSD", "stop", "buy", 2010.0, 2005.0, 2020.0,
+                                      0.01, "SET 15m XAUUSD", magic)
+        self.assertTrue(res["ok"], res)
+        ticket = res["ticket"]
+        self.fake.remove_race = True
+        mt5_trade._errors.clear()
+        out = mt5_trade.cancel_order(ticket)
+        self.assertTrue(out["ok"])
+        self.assertIsNone(out["error"])
+        self.assertEqual(out["comment"], "order already absent")
+        self.assertEqual(mt5_trade.last_errors(), [])
+
+    def test_cancel_order_real_failure_logs_retcode_once(self):
+        magic = mt5_trade.magic_for("XAUUSD", "15m")
+        res = mt5_trade.place_pending("XAUUSD", "stop", "buy", 2010.0, 2005.0, 2020.0,
+                                      0.01, "SET 15m XAUUSD", magic)
+        ticket = res["ticket"]
+        self.fake.remove_fail = True
+        mt5_trade._errors.clear()
+        with self.assertLogs("web.mt5_trade", level="WARNING") as cm:
+            out = mt5_trade.cancel_order(ticket)
+        self.assertFalse(out["ok"])
+        self.assertIn("Invalid request", out["error"])
+        self.assertEqual(out["error"].count("retcode="), 1)
+        joined = "\n".join(cm.output)
+        self.assertEqual(joined.count("retcode=10013"), 1)
+
     def test_last_errors_ring_buffer_max_50(self):
         for i in range(60):
             res = mt5_trade.open_market("XAUUSD", "bad", 0.01, 1990.0, 2010.0,
@@ -639,6 +681,40 @@ class MT5TradeTests(unittest.TestCase):
         self.assertFalse(out["ok"])
         self.assertEqual(out["retcode"], 10019)
         self.assertIn("No money", out["error"])
+
+    def test_position_close_deal_returns_latest_close_price(self):
+        # 同一仓位：开仓(0) → TP1 半仓平仓(200) → 剩余平仓(300)；应取最新的 300 那组
+        self.fake.deals = [
+            SimpleNamespace(position_id=77, entry=0, price=3600.0, volume=0.10, time=100, profit=0.0, reason=0),
+            SimpleNamespace(position_id=77, entry=1, price=3630.0, volume=0.05, time=200, profit=10.0, reason=4),
+            SimpleNamespace(position_id=77, entry=1, price=3610.0, volume=0.05, time=300, profit=5.0, reason=4),
+            SimpleNamespace(position_id=88, entry=1, price=1.0, volume=0.05, time=400, profit=0.0, reason=4),
+        ]
+        info = mt5_trade.position_close_deal(77)
+        self.assertTrue(info)
+        self.assertEqual(info["price"], 3610.0)
+        self.assertEqual(info["time"], 300)
+        self.assertEqual(info["reason"], 4)
+        self.assertAlmostEqual(info["volume"], 0.05)
+
+    def test_position_close_deal_weights_same_timestamp(self):
+        self.fake.deals = [
+            SimpleNamespace(position_id=77, entry=1, price=3610.0, volume=0.02, time=300, profit=1.0, reason=4),
+            SimpleNamespace(position_id=77, entry=1, price=3620.0, volume=0.03, time=300, profit=2.0, reason=4),
+        ]
+        info = mt5_trade.position_close_deal(77)
+        self.assertAlmostEqual(info["price"], 3616.0)
+        self.assertAlmostEqual(info["volume"], 0.05)
+        self.assertAlmostEqual(info["profit"], 3.0)
+
+    def test_position_close_deal_none_when_no_close_deal(self):
+        self.fake.deals = []
+        self.assertIsNone(mt5_trade.position_close_deal(77))
+        self.assertIsNone(mt5_trade.position_close_deal(0))
+        self.assertIsNone(mt5_trade.position_close_deal(None))
+        # 只有开仓成交、没有平仓成交 → None
+        self.fake.deals = [SimpleNamespace(position_id=77, entry=0, price=3600.0, volume=0.1, time=100)]
+        self.assertIsNone(mt5_trade.position_close_deal(77))
 
     # ---------------------------------------------------------- 账户 / 会话
 

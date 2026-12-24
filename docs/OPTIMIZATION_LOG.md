@@ -4,6 +4,48 @@
 
 ---
 
+## 2026-12-24 运行稳定性修复：检查点 WinError 5、撤单 10013、AI 连接中断 10053
+
+### 优化了什么
+- `web/live_checkpoint.py`：`write()` 加进程内写锁；临时文件改为每次独立文件名（pid+uuid，不再共用固定 `.tmp`）；`os.replace` 遇 `PermissionError`（WinError 5/32，目标或 tmp 被短暂占用）退避重试 6 次（0.02→0.3s），仍不行退回直接覆写目标；`finally` 清理残留 tmp。
+- `web/trading_bridge.py`：`_adopt_broker_fill` 只在真正灌回成交（`ok=True`）时 `_save_active()`，不再每次空转刷盘；`_withdraw` 不变（其幂等判定已正确）。
+- `web/mt5_trade.py`：
+  - `cancel_order` 在 `order_send` 返回非成功 retcode 后回查 `_find_order`：挂单已不在（并发 race：下单瞬间刚好成交/被券商撤/过期返回 10013 Invalid request）按幂等成功返回 `order already absent`，不记错误日志；真正失败才记录。
+  - `_record_error` 日志不再重复拼接 retcode（修复 `Invalid request（retcode=10013）（retcode=10013）`）。
+- `sim/llm.py`：流式请求传输中断（`httpx.ReadError` WinError 10053 / incomplete chunked read / 读超时）重试次数 3→5，退避 1.5/3/6/8s + 抖动；耗尽后抛可读的 `LLMNetworkError`（附带原异常信息）而不是裸 httpx 异常。
+- `web/live.py`：worker 捕获 `LLMNetworkError` 时只打一行 warning 并按既有退避（2~20s）放回队列重排，不再把 httpx/httpcore 内部堆栈 `traceback.print_exc()` 刷满控制台；其它异常仍打完整堆栈。
+
+### 为什么
+- 实盘日志出现 `OSError: [WinError 5] 拒绝访问: '.active_m56.json.gz.tmp' -> '.active_m56.json.gz'`（`trading_bridge._adopt_broker_fill → _save_active → live_checkpoint.write → os.replace`）：worker、交易桥接、HTTP 线程并发写同一检查点时共用固定 `.tmp` 且无锁，一个线程在 `os.replace`、另一个还开着同名 tmp，Windows 直接拒绝访问；杀软短暂占用也会触发。该异常让 `_adopt_broker_fill` 每次 sync 都失败并反复打 "交易桥接失败"。
+- 日志 `MT5 cancel_order 失败：Invalid request（retcode=10013）（retcode=10013）`：撤单瞬间挂单刚成交/消失，券商回 10013；`cancel_order` 先查到单再撤，被券商端抢先后误报失败且 retcode 重复打印。
+- 日志头部 `httpx.ReadError: [Errno 10053] 你的主机中的软件中止了一个已建立的连接`：流式请求连接被对端/本机网络掐断，原实现只重试 3 次后原样抛出，实盘 worker 打整段 httpx 堆栈并等待重排；增加重试次数与可读异常后按网络抖动处理。
+
+### 前后对比
+- 检查点写入：并发写同路径不再互相踩 tmp；单次 `os.replace` 被占用可自动重试/兜底，不再出现交易桥接反复失败。新增 3 个测试（`tests/test_live_checkpoint.py`：replace 重试、直接覆写兜底、8 线程并发写）。
+- 撤单：race 场景返回 ok 且 `last_errors()` 为空；真实失败日志 retcode 只出现一次。新增 2 个测试（`tests/test_mt5_trade.py`）。
+- AI 连接中断：最多 5 次尝试，失败后一行 `AI 接口连接中断（ReadError: ...）已重试 5 次` 警告进入队列退避；新增/更新 2 个测试（`tests/test_llm_stream_retry.py`）。
+- 全量 330 个测试通过。
+
+---
+
+## 2026-12-24 移损超上限改为夹紧 + 券商平仓按真实成交价记账
+
+### 优化了什么
+- `sim/engine.py` 移动止损校验：`新止损锁利 > 当前浮盈 − TRAIL_BUFFER_R` 时不再整单作废，而是把新止损**夹到当前允许的最高锁利位**（`entry ± (浮盈−缓冲)×初始风险`）再执行；夹紧后仍不满足 `TRAIL_MIN_STEP_R` 才拒绝。`sim/prompt.py`、`sim/config.py` 的规则说明同步更新（AI 仍被建议直接按上限报价）。
+- `web/mt5_trade.py` 新增 `position_close_deal(ticket)`：用 `history_deals_get` 按 `position_id` 取该仓位最后一次平仓成交价（同一时刻多条成交按手数加权；先平过半仓再平剩余时只取最新一组），查不到/接口不可用返回 `None`。
+- `web/trading_bridge.py`：`_adopt_broker_close` 回灌模拟局时优先用券商真实平仓成交价记账（写入步骤 `exit` 并参与 R 计算），查不到才退回原「当前 K 线收盘价」；没有当前 K 线时也带着真实成交价调 `_finish`，不再丢 R。
+- 测试：`tests/test_execution_review.py` 更新移损落点测试并新增卖单夹紧测试；`tests/test_trading_bridge.py` 新增真实成交价及回落测试（FakeTrade 加 `position_close_deal`）；`tests/test_mt5_trade.py` 新增 3 个 `position_close_deal` 测试（FakeMT5 加 `history_deals_get`）。
+
+### 为什么
+- 复盘 2026-12-24 实盘：XAUUSD 15m 连续 6 次 modify 被拒（如 `新止损锁利 0.54R 超过上限 0.52R`，只多报 0.02R），剩余半仓止损停在 3643（+0.35R），而该单浮盈最高到过 1.40R；ETHUSD 15m 也在 1141 根被拒一次。整单作废导致 AI 想收紧的止损完全不动，利润一路回吐。
+- 券商平仓时桥接用 forming bar 的收盘价记账，不是真实成交价：12-24 USOIL 30m 记 -0.93R（按止损价 81.32 应为 -1.00R）、ETHUSD 30m 记 +0.566R（按 1559 应为约 +0.533R），影响复盘与经验卡反馈的准确性。
+
+### 前后对比
+- 历史 56 笔保留单规则重放（叠加“被拒 modify 夹到上限”）：9 笔受影响，总 R +30.94 → +30.77（-0.17R，基本中性）；今天 XAUUSD 按夹紧逻辑剩余半仓止损可从 3643 抬到约 3646.1（+0.35R → +0.52R），该笔 R +0.73 → 约 +0.82。
+- 券商平仓记账：此后按 deal 真实成交价，上述两笔应记 -1.00R / 约 +0.533R；全量 324 个测试通过。
+
+---
+
 ## 2026-12-24 回调限价单增加“企稳”要求（不接飞刀）
 
 ### 优化了什么

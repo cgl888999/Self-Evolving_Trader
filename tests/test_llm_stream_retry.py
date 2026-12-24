@@ -71,7 +71,7 @@ def test_chat_stream_retries_when_peer_closes_midstream(monkeypatch, plain_endpo
     assert any("正在重试" in p for _, p in pieces)
 
 
-def test_chat_stream_gives_up_after_three_attempts(monkeypatch, plain_endpoint):
+def test_chat_stream_gives_up_after_all_transport_attempts(monkeypatch, plain_endpoint):
     calls = {"n": 0}
 
     def fake_stream(method, url, **kw):
@@ -79,9 +79,28 @@ def test_chat_stream_gives_up_after_three_attempts(monkeypatch, plain_endpoint):
         return _Broken()
 
     monkeypatch.setattr(llm.httpx, "stream", fake_stream)
-    with pytest.raises(httpx.RemoteProtocolError):
+    with pytest.raises(llm.LLMNetworkError) as ei:
         llm.chat_stream("sys", "user", max_tokens=100)
+    assert calls["n"] == llm._STREAM_TRANSPORT_ATTEMPTS
+    assert "连接中断" in str(ei.value)
+
+
+def test_chat_stream_retries_local_abort_read_error(monkeypatch, plain_endpoint):
+    """本机软件中止连接（WinError 10053 → httpx.ReadError）也要换连接重试，不直接失败。"""
+    calls = {"n": 0}
+
+    class _ReadAbort(_Ok):
+        def iter_lines(self):
+            raise httpx.ReadError("[Errno 10053] 你的主机中的软件中止了一个已建立的连接。")
+
+    def fake_stream(method, url, **kw):
+        calls["n"] += 1
+        return _ReadAbort() if calls["n"] <= 2 else _Ok()
+
+    monkeypatch.setattr(llm.httpx, "stream", fake_stream)
+    text, usage = llm.chat_stream("sys", "user", max_tokens=100)
     assert calls["n"] == 3
+    assert '"action"' in text and usage.get("completion_tokens") == 2
 
 
 def test_stream_chat_helper_also_retries(monkeypatch, plain_endpoint):

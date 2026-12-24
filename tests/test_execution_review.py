@@ -123,15 +123,20 @@ class ExecutionReviewTests(unittest.TestCase):
         E._apply_decision(dec, st, ref_price=101.5)
         self.assertEqual(p.sl, 95.0)
         self.assertIn('浮盈', dec.reason)
-        # 浮盈 1.0R（现价 105）：新止损最多锁 0.5R（102.5），104.5 太贪被拒
+        # 浮盈 1.0R（现价 105）：新止损最多锁 0.5R（102.5）；报 104.5 太贪 →
+        # 不再整单作废，夹到上限 102.5 生效（旧止损 95 → 102.5，步长 1.5R 满足）
         dec = E.BarDecision('modify', sl=104.5)
         E._apply_decision(dec, st, ref_price=105.0)
-        self.assertEqual(p.sl, 95.0)
+        self.assertEqual(p.sl, 102.5)
+        self.assertEqual(dec.sl, 102.5)
         self.assertIn('超过上限', dec.reason)
-        # 浮盈 1.0R 时锁 0.5R（102.5）→ 允许
-        dec = E.BarDecision('modify', sl=102.5)
+        self.assertIn('夹到上限', dec.reason)
+        # 同样报 104.5：夹到上限后还是 102.5，与现有止损差 0R < 0.25R → 拒绝
+        dec = E.BarDecision('modify', sl=104.5)
         E._apply_decision(dec, st, ref_price=105.0)
         self.assertEqual(p.sl, 102.5)
+        self.assertEqual(dec.sl, 0)
+        self.assertIn('每次移动至少', dec.reason)
         # 浮盈涨到 1.5R（现价 107.5）：每次至少上移 0.25R，103.0（+0.1R）被拒
         dec = E.BarDecision('modify', sl=103.0)
         E._apply_decision(dec, st, ref_price=107.5)
@@ -141,6 +146,18 @@ class ExecutionReviewTests(unittest.TestCase):
         dec = E.BarDecision('modify', sl=104.0)
         E._apply_decision(dec, st, ref_price=107.5)
         self.assertEqual(p.sl, 104.0)
+
+    def test_trailing_clamp_for_sell_side(self):
+        p = E.Position('sell', 100.0, 105.0, 94.0, 90.0, initial_risk=5.0)
+        st = E.EpisodeState(position=p, risk=5.0)
+        # 卖单浮盈 1.0R（现价 95）：最多锁 0.5R（97.5）；报 95.5（锁 0.9R）→ 夹到 97.5
+        dec = E.BarDecision('modify', sl=95.5)
+        E._apply_decision(dec, st, ref_price=95.0)
+        self.assertEqual(p.sl, 97.5)
+        self.assertEqual(dec.sl, 97.5)
+        self.assertIn('超过上限', dec.reason)
+        self.assertIn('夹到上限', dec.reason)
+        self.assertEqual(st.risk, 5.0)
 
     def test_only_tp2_can_move_after_half_exit(self):
         ep = replay([place(), E.BarDecision('modify', sl=100, tp1=106, tp2=110)],

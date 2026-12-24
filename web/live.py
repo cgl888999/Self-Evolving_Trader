@@ -873,7 +873,12 @@ class LiveEngine:
                 # 手动请求还在 _decision_requested、没开局的下次重建），退避一会儿
                 # 再放回 AI 队列池重新排队分析，直到成功为止。
                 wait_s = self._note_ai_failure(e)
-                traceback.print_exc()
+                if isinstance(e, LLM.LLMNetworkError):
+                    # 网络抖动（ReadError 10053 等）已重试多次：只记一行警告并按退避重排，
+                    # 不把 httpx/httpcore 内部堆栈刷满控制台。
+                    _LOG.warning("%s", self.error)
+                else:
+                    traceback.print_exc()
                 self._stop_event.wait(wait_s)
 
     def _note_ai_failure(self, exc: Exception) -> float:

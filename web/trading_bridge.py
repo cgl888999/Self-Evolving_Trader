@@ -720,9 +720,9 @@ class TradingBridge:
             ok = bool(runner.fill_live_pending(len(df) - 1, fm))
         except Exception:
             log.exception("同步券商成交失败")
-        with e.lock:
-            e._save_active()
         if ok:
+            with e.lock:
+                e._save_active()
             with self._lock:
                 if self._pos is not None:
                     self._pos.update(sim=True, hold=False)
@@ -730,11 +730,29 @@ class TradingBridge:
         elif not retry:
             self._say("券商侧已成交但模拟局还没确认，稍后重试（持仓暂时不会被平掉）")
 
+    def _broker_close_price(self, pos):
+        """券商侧最后一笔平仓成交价；取不到/接口不可用返回 0（调用方回退到当前K线收盘价）。"""
+        ticket = (pos or {}).get("ticket")
+        if not ticket:
+            return 0.0
+        fn = getattr(mt5_trade, "position_close_deal", None)
+        if not callable(fn):
+            return 0.0
+        try:
+            info = fn(ticket) or {}
+            px = float(info.get("price") or 0.0)
+            return px if math.isfinite(px) and px > 0 else 0.0
+        except Exception:
+            log.exception("读取券商平仓成交价失败：ticket=%s", ticket)
+            return 0.0
+
     def _adopt_broker_close(self, pos):
         """持仓在券商侧被止损/止盈打掉，模拟局还没跟上：收尾。
 
         关键：**模拟持仓必须被清掉**。否则下一轮 sync 看到"模拟有仓、券商没仓"，
         就会按当前价再补一手 —— 等于被止损后立刻反手重开。
+        记账优先用券商侧最后一次平仓成交的真实价格（position_close_deal），
+        只有查不到时才退回当前 K 线收盘价——实测两者能差 0.7~2 点，R 会记偏。
         """
         e = self.engine
         runner = e.runner
@@ -742,6 +760,8 @@ class TradingBridge:
             with self._lock:
                 self._pos = None
             return
+        broker_px = self._broker_close_price(pos)
+        exit_px = 0.0
         with e.lock:
             st = runner.state
             df, fm = e.m15, dict(e.forming) if e.forming else None
@@ -749,19 +769,32 @@ class TradingBridge:
                 with self._lock:
                     self._pos = None
                 return
-            exit_px = float((fm or {}).get("close") or 0.0)
+            fallback_px = float((fm or {}).get("close") or 0.0)
+            exit_px = broker_px if broker_px > 0 else fallback_px
             finish = getattr(runner, "_finish_auto_exit", None)
-            if fm is not None and df is not None and exit_px > 0 and finish is not None:
-                finish(len(df) - 1, fm, exit_px, "券商平仓", intrabar=True)
+            if df is not None and exit_px > 0 and finish is not None:
+                bar = fm
+                if bar is None and len(df):
+                    last = df.iloc[-1]
+                    bar = {"time": int(last["time"]), "open": float(last["open"]),
+                           "high": float(last["high"]), "low": float(last["low"]),
+                           "close": float(last["close"])}
+                finish(len(df) - 1, bar, exit_px, "券商平仓", intrabar=True)
+            elif exit_px > 0:
+                # 没有当前K线也能按券商成交价结算，别把真实盈亏丢了
+                runner._finish("券商平仓", exit_px=exit_px)
             else:
-                # 行情不可用：仍以券商为准清仓，只记一条说明，宁可账目粗糙也不能留幽灵持仓
+                # 行情和成交价都拿不到：仍以券商为准清仓，只记一条说明，不留幽灵持仓
                 runner._finish("券商平仓")
             st.position = None
             st.pending = None
             e._save_active()
         with self._lock:
             self._pos = None
-        self._say("券商侧已平仓（止损/止盈触发），模拟局已同步")
+        if broker_px > 0:
+            self._say(f"券商侧已平仓，模拟局按券商成交价 {broker_px:g} 收尾")
+        else:
+            self._say("券商侧已平仓（未取到券商成交价，按当前 K 线收盘价收尾）")
 
     # ---------------- 小工具 ----------------
     def _owns(self, ticket, kind: str = "position") -> bool:

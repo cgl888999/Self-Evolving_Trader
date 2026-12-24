@@ -124,8 +124,16 @@ _load_overrides()
 # ---------------- 上游并发闸门 + 429/5xx 重试 ----------------
 
 _RETRYABLE_HTTP = (429, 500, 502, 503, 504)
-_STREAM_TRANSPORT_ATTEMPTS = 3      # 流被对端中途掐断的重试次数
+_STREAM_TRANSPORT_ATTEMPTS = 5      # 流被对端/本机网络中断（ReadError 10053、incomplete chunked read、读超时）的总尝试次数
 _UPSTREAM_BUSY_ATTEMPTS = 6         # 上游 429/5xx（繁忙、套餐并发满）的重试次数
+
+
+class LLMNetworkError(RuntimeError):
+    """AI 接口连接被对端/本机网络掐断（如 httpx.ReadError / WinError 10053），重试耗尽后抛出。
+
+    包装成可读的一行信息，避免把 httpx/httpcore 内部堆栈直接刷到控制台；
+    上层（实盘 worker）看到它按“网络抖动”退避重排即可，不用当程序异常。
+    """
 
 
 class _UpstreamHTTPError(RuntimeError):
@@ -378,15 +386,19 @@ def _stream_chat(payload, base, sink, diagnostics=None):
                      "reasoning")
             time.sleep(delay)
         except httpx.TransportError as exc:
-            # 流被对端/网关中途掐断（常见：incomplete chunked read、读超时）——
-            # 换一次连接重来，别把整次分析直接判失败。
+            # 流被对端/网关/本机网络掐断（常见：httpx.ReadError WinError 10053 本机中止连接、
+            # incomplete chunked read、读超时）——换一次连接重来，别把整次分析直接判失败。
             if transport_fails + 1 >= _STREAM_TRANSPORT_ATTEMPTS:
-                raise
+                raise LLMNetworkError(
+                    f"AI 接口连接中断（{type(exc).__name__}: {exc}），"
+                    f"已重试 {_STREAM_TRANSPORT_ATTEMPTS} 次仍失败") from exc
             transport_fails += 1
-            logger.debug("流式连接中断（%s），第 %d 次重试", type(exc).__name__, transport_fails)
+            delay = min(8.0, 1.5 * (2 ** (transport_fails - 1))) + random.uniform(0.0, 0.5)
+            logger.warning("流式连接中断（%s），%.1f 秒后重试 %d/%d", type(exc).__name__, delay,
+                           transport_fails, _STREAM_TRANSPORT_ATTEMPTS - 1)
             if sink:
-                sink("\n\n（连接中断，正在重试本次请求）\n\n", "reasoning")
-            time.sleep(1.5 * transport_fails)
+                sink(f"\n\n（连接中断，{delay:.1f} 秒后正在重试本次请求）\n\n", "reasoning")
+            time.sleep(delay)
 
 
 def _messages(system: str, user: str, stable_user: str = "",

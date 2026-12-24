@@ -34,6 +34,7 @@ class FakeTrade:
         self.entry_wait = None     # 非空时 pending_entry_ready 返回 (False, 该原因)
         self.bid = None            # 有值时 fit_market_stops 按它算最小止损距离
         self.ask = None
+        self.close_deal = None     # position_close_deal 的返回值（None=查不到）
 
     # --- 契约 API ---
     def trading_enabled(self):
@@ -142,6 +143,10 @@ class FakeTrade:
 
     def open_positions(self, magic=None):
         return list(self.positions.values())
+
+    def position_close_deal(self, ticket, days=3):
+        self.calls.append(("position_close_deal", ticket))
+        return self.close_deal
 
     def last_errors(self):
         return []
@@ -594,6 +599,36 @@ def test_reconcile_broker_close_feeds_back(env):
     env.bridge._next_reconcile = 0
     env.bridge.sync()
     assert env.engine.runner.finished or env.bridge.snapshot()["position"] is None
+
+
+def test_broker_close_uses_real_deal_price(env):
+    """券商侧止损打掉后要按真实成交价记账，而不是拿当前K线收盘价凑合。"""
+    env.engine.runner.state.position = _position()
+    env.bridge.sync()
+    env.fake.positions.clear()
+    env.fake.close_deal = {"price": 3578.5, "time": 1, "volume": 0.1, "profit": 0.0, "reason": 4}
+    env.engine.forming = {"time": 1, "open": 3595.0, "high": 3596.0, "low": 3590.0, "close": 3591.0}
+    env.bridge._next_reconcile = 0
+    env.bridge.sync()
+    assert env.engine.runner.finished
+    j, exit_px, outcome, _ = env.engine.runner.finished[-1]
+    assert outcome == "券商平仓"
+    assert exit_px == 3578.5, "要用券商平仓 deal 的真实成交价，不能用 current close 3591"
+    assert any(c[0] == "position_close_deal" for c in env.fake.calls)
+
+
+def test_broker_close_falls_back_to_forming_close(env):
+    """查不到券商平仓成交价时退回原逻辑（用当前K线收盘价），不能崩。"""
+    env.engine.runner.state.position = _position()
+    env.bridge.sync()
+    env.fake.positions.clear()
+    env.fake.close_deal = None
+    env.engine.forming = {"time": 1, "open": 3595.0, "high": 3596.0, "low": 3590.0, "close": 3591.0}
+    env.bridge._next_reconcile = 0
+    env.bridge.sync()
+    assert env.engine.runner.finished
+    _, exit_px, outcome, _ = env.engine.runner.finished[-1]
+    assert outcome == "券商平仓" and exit_px == 3591.0
 
 
 def test_restored_episode_never_reopens_position(env):
