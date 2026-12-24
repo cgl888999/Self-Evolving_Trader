@@ -441,6 +441,19 @@ def api_experience_cards(source: str = "backtest", cycle: str = CYCLES[0], page:
     return JSONResponse(browse_cards(source, cycle, page), headers={"Cache-Control": "no-store"})
 
 
+@app.get("/api/card-feedback")
+def api_card_feedback(limit: int = Query(30, ge=0, le=200)):
+    """经验卡使用反馈：汇总 + 最近被使用过的卡的正/负贡献明细（只读）。"""
+    try:
+        from sim import card_feedback
+        data = card_feedback.details(limit=limit)
+    except Exception as exc:            # noqa: BLE001
+        return JSONResponse({"ok": False, "error": f"读取经验卡反馈失败：{exc}"},
+                            status_code=500)
+    data["ok"] = True
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+
 @app.post("/api/feishu/test")
 def api_feishu_test(req: Request):
     if req.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":

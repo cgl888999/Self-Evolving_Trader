@@ -303,3 +303,37 @@ def test_delta_resets_when_token_budget_exceeded(monkeypatch):
     assert calls[0]["history"] is not None and len(calls[0]["history"]) == 1
     # 第二根估算 token 超预算 -> 重新全量（history 只剩卡片）
     assert calls[1]["history"] is not None and len(calls[1]["history"]) == 1
+
+
+def test_cycle_change_appends_new_cards_without_full_reset(monkeypatch):
+    """AI 改判周期时不重置对话（保缓存前缀），而是把新周期卡片作为本根补充消息。"""
+    calls = []
+    counter = {"n": 0}
+
+    def provider(cycle, around_time=None, market_context=None):
+        counter["n"] += 1
+        return f"CARDS-{cycle}-{counter['n']}"
+
+    def fake_chat(system, user, max_tokens=None, temperature=None, **kw):
+        snap = dict(kw)
+        if snap.get("history") is not None:
+            snap["history"] = [dict(m) for m in snap["history"]]
+        calls.append({"system": system, "user": user, **snap})
+        cyc = "震荡区间" if len(calls) <= 3 else "上涨通道"
+        return (f'{{"action":"hold","cycle":"{cyc}","upper":110,"lower":90,"reason":"继续观察"}}', {})
+
+    monkeypatch.setattr(ai_decider.llm, "chat", fake_chat)
+    monkeypatch.setattr(P.D, "h1_closed_before", lambda *a, **k: pd.DataFrame())
+    ai = AIDecider(card_provider=provider)
+    ai.market_provider = lambda frame: {}
+    state = EpisodeState()
+    ai.decide(_ctx(30), state)     # 模型答：震荡区间
+    ai.decide(_ctx(31), state)     # 震荡区间
+    ai.decide(_ctx(32), state)     # 震荡区间
+    ai.decide(_ctx(33), state)     # 本根开始仍用震荡区间，模型答：上涨通道
+    assert ai.last_cycle == "上涨通道"
+    ai.decide(_ctx(34), state)     # 本根周期变为上涨通道 -> 不重置，追加新周期卡片
+    fifth = calls[4]
+    assert ai.last_trace.get("delta") is True       # 不是全量重置
+    assert fifth["history"] is not None and len(fifth["history"]) >= 8
+    assert "CARDS-上涨通道" in fifth["user"] and "周期判断已更新" in fifth["user"]

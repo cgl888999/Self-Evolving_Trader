@@ -1442,8 +1442,43 @@
         if (id === requestId && summary.isConnected) summary.textContent = "读取经验卡失败，请点击刷新重试。";
       }
     };
-    $("refreshCards").onclick = load;
+    const fb = $("cardFeedback");
+    const fmtR = v => (v == null || !isFinite(Number(v))) ? "—" : (Number(v) >= 0 ? "+" : "") + Number(v).toFixed(2);
+    const loadFeedback = async () => {
+      if (!fb) return;
+      fb.textContent = "正在读取经验卡反馈…";
+      try {
+        const response = await fetch(`/api/card-feedback?limit=20`, { cache: "no-store" });
+        if (!response.ok) throw new Error("反馈请求失败");
+        const data = await response.json();
+        if (!fb.isConnected) return;
+        const rows = data.rows || [];
+        const head = `<div class="fb-sum">已跟踪 <b>${esc(data.cards_tracked || 0)}</b> 张卡 ·
+          正贡献 <b class="c-tp">${esc(data.positive || 0)}</b> ·
+          负贡献 <b class="c-sl">${esc(data.negative || 0)}</b></div>`;
+        if (!rows.length) {
+          fb.innerHTML = head + `<div class="set-hint">还没有使用反馈：等下一局结束会按每步实际 ΔR 记录（发卡排序会自动偏向正贡献的卡）。</div>`;
+          return;
+        }
+        const body = rows.map(r => `<tr>
+          <th scope="row" title="${esc(r.card_id)}">${esc((r.card_id || "").split("_").slice(0, 2).join("_"))}</th>
+          <td>${esc(r.cycle || "")}</td>
+          <td>${esc(r.action || "")}</td>
+          <td>${esc(r.used || 0)}</td>
+          <td class="${(r.avg_delta_R || 0) >= 0 ? "c-tp" : "c-sl"}">${fmtR(r.avg_delta_R)}</td>
+          <td>${esc(r.outcome || "")} ${fmtR(r.R)}</td>
+          <td class="${(r.bonus || 0) >= 0 ? "c-tp" : "c-sl"}">${fmtR(r.bonus)}</td></tr>`).join("");
+        fb.innerHTML = head + `<table><caption>被使用过的经验卡（按平均 ΔR 排序，前 ${rows.length} 张）</caption>
+          <thead><tr><th scope="col">卡片</th><th scope="col">周期</th><th scope="col">动作</th>
+          <th scope="col">用次</th><th scope="col">平均ΔR</th><th scope="col">整局结果</th><th scope="col">进化加分</th></tr></thead>
+          <tbody>${body}</tbody></table>`;
+      } catch {
+        if (fb.isConnected) fb.textContent = "读取经验卡反馈失败，请点击刷新重试。";
+      }
+    };
+    $("refreshCards").onclick = () => { load(); loadFeedback(); };
     load();
+    loadFeedback();
   }
 
   // ---- 实盘战绩（只算本程序开的单，按 magic 识别）----
@@ -1602,6 +1637,7 @@
       <div class="card experience-cards"><div class="card-h"><span class="card-t">CARDS · 经验卡库</span>
         <button type="button" class="icon-btn" id="refreshCards">刷新</button></div>
         <div id="cardsSummary" class="cards-summary" role="status">正在读取经验卡…</div>
+        <div id="cardFeedback" class="cards-summary card-feedback" role="status">正在读取经验卡反馈…</div>
       </div>
 
       <div class="card"><div class="card-h"><span class="card-t">MODEL · 模型</span>

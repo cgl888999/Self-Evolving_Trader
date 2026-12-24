@@ -1605,6 +1605,12 @@ class LiveEngine:
                     c['source'], c['interval'] = self.source, self.interval
                 # 实盘卡和回测卡写进同一个卡库 knowledge/cards/（不再分 cards_live）
                 CARDS.save_cards(new_cards)
+                # 记录本局用到的经验卡效果，供发卡排序自动进化（独立 _feedback.jsonl，不影响卡片自身）
+                try:
+                    from sim import card_feedback
+                    card_feedback.record_episode(d)
+                except Exception:
+                    pass
             except Exception as exc:
                 raise RuntimeError(f'经验卡写入失败，保留原局重试：{exc}') from exc
         with self.lock:

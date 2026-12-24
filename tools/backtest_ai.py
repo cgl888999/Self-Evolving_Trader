@@ -255,6 +255,11 @@ def main(argv=None) -> int:
                     ep_dict["labels"] = lab
                     tb = lab.get("tb_label")
                     path.write_text(json.dumps(ep_dict, ensure_ascii=False, indent=2), encoding="utf-8")
+            try:
+                from sim import card_feedback
+                card_feedback.record_episode(ep_dict)
+            except Exception:
+                pass
             if args.write_cards:
                 cs = CARDS.extract_cards_from_episode(ep_dict, df)
                 for c in cs:

@@ -4,6 +4,54 @@
 
 ---
 
+## 2026-12-24 经验卡反馈展示（设置页 CARDS · 经验卡库）
+
+### 优化了什么
+- `sim/card_feedback.py` 新增 `card_rows()` / `details()`：汇总正/负贡献卡数量 + 按平均 ΔR 排序的被使用卡片明细（含周期、动作、用次、平均 ΔR、整局结果、进化加分）；
+- `web/server.py` 新增 `GET /api/card-feedback?limit=30`；
+- `web/static/app.js` 设置页“CARDS · 经验卡库”下方渲染反馈区：已跟踪卡数、正贡献/负贡献数量、被使用过的卡表格（点“刷新”同步刷新库存和反馈）；
+- `web/static/style.css` 添加 `.card-feedback` 样式。
+
+### 为什么
+- 之前 `card_feedback.summary()` 只在代码里，页面上看不到哪些卡被用过、是正贡献还是负贡献，无法人工判断经验卡进化是否正常。
+
+### 前后对比
+| 项目 | 改前 | 改后 |
+|---|---|---|
+| 页面经验卡反馈 | 无 | 设置页显示汇总 + 前 20 张被用卡的 ΔR/用次/进化加分 |
+| 接口 | 无 | `GET /api/card-feedback`（返回 200，无反馈时显示提示） |
+| 测试 | 306 | 306 passed + TestClient 验证接口 200 |
+
+---
+
+## 2026-12-24 token 缓存 + 经验卡自动进化（使用反馈闭环）
+
+### 优化了什么
+1. **周期切换不再全量重置**（`sim/ai_decider.py`）：AI 改判周期时，不再清空对话重发，而是把新周期的经验卡片作为本根增量消息追加（"周期判断已更新为 …"），原有前缀缓存继续命中。
+2. **经验卡使用反馈（自动进化）**：
+   - `sim/cards.py::pick_cards` 记录本次发出去的卡 id（`last_picked_ids()`）；
+   - `sim/ai_decider.py` 把 `last_cards_used` 暴露给引擎；
+   - `sim/engine.py::_snap` 每步写入 `extra.cards_used`；
+   - 新增 `sim/card_feedback.py`：一局结束把「卡 id + 该步动作 ΔR + 整局 R」写入 `knowledge/cards/_feedback.jsonl`；
+   - `_card_rank` 读取 `card_feedback.card_bonus(card_id)`，被用过且正向贡献的卡排序靠前、负向的靠后（样本少时向 0 收缩）；
+   - `web/live.py::_finalize` 和 `tools/backtest_ai.py` 局末自动调用 `record_episode`（写失败不影响主流程）。
+3. **测试**：新增 `test_cycle_change_appends_new_cards_without_full_reset`、`tests/test_card_feedback.py`。
+
+### 为什么
+- 2026-06/09 两局实测（卡片 + AI）：a 局 94.7% 命中、b 局 82.4%，b 局 3 次全量重置都是 AI 改判周期造成（63916/63924 各 34k miss）；
+- 经验卡此前只按“相似度 + 动作配额”选，没有使用后的效果反馈，发了多少次、哪些卡真的有用无法闭环。
+
+### 前后对比
+| 项目 | 改前 | 改后 |
+|---|---|---|
+| AI 改判周期 | 清空对话全量重发（一次 miss ≈32~34k token） | 增量追加新周期卡片块，前缀缓存保留 |
+| 发卡排序 | 动作配额→相似度→\|ΔR\| | 再加“历史使用效果 bonus” |
+| 经验卡进化 | 只增卡/压缩，无使用反馈 | `_feedback.jsonl` 记录每步卡效果，排序自动偏向有效卡 |
+| 缓存（2026 两局实测） | a 94.7% / b 82.4% | 下轮实测预期 b 局改判周期不再重置 |
+| 测试 | 303 | 306 passed |
+
+---
+
 ## 2026-12-24 经验卡发卡：按动作类型配额均衡 + 趋势方向分散
 
 ### 优化了什么

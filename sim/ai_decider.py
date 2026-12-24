@@ -183,6 +183,7 @@ class AIDecider:
         self._last_pivots = None
         self._last_state = None
         self._setup_snapshot = {}       # 程序算的客观行情快照（趋势六条件+EMA/区间指标）
+        self.last_cards_used = []       # 本次决策实际发出去的经验卡 id（用于效果归因/自动进化）
         self.extra_context = None       # 兼容原有文字回调
         self.market_provider = None
         self.market_context = {}
@@ -461,7 +462,14 @@ class AIDecider:
             self._cards_cycle = None
             self._cards_age = 0
         seq = self._session_seq        # 本次决策归属的会话；请求期间被重置就不算进新会话
+        cycle_changed = bool(self._cards_text) and self._cards_cycle != cycle
         cards_text = self._cards_for(cycle)
+        self.last_cards_used = []
+        try:
+            from . import cards as _CARDS
+            self.last_cards_used = _CARDS.last_picked_ids()
+        except Exception:
+            self.last_cards_used = []
         state_text = P.state_to_text(state)
         if cards_text:
             state_text = state_text + "\n" + self._cards_hint(state)
@@ -513,11 +521,11 @@ class AIDecider:
             cpt = float(getattr(C, "PROMPT_DELTA_CHARS_PER_TOKEN", 1.66) or 1.66)
             convo_chars = sum(len(m.get("content") or "") for m in self._convo)
             est_tokens = int((len(system) + convo_chars) / max(cpt, 0.1))
+            cycle_changed = bool(self._convo_ready and self._convo_cycle != cycle)
             reset = (not self._convo_ready
                      or self._convo_system != system
-                     or self._convo_cycle != cycle
                      or (self._last_bar_time is not None and new_t < self._last_bar_time)
-                     or self._convo_cards != cards_text
+                     or (not cycle_changed and self._convo_cards != cards_text)
                      or (reset_bars > 0 and self._convo_bars >= reset_bars)
                      or (max_tokens > 0 and est_tokens > max_tokens)
                      or (max_chars > 0 and len(system) + convo_chars > max_chars)
@@ -557,6 +565,14 @@ class AIDecider:
                 self._last_extra = extra_text
                 self._last_pivots = pivots_text
                 self._last_state = state_text
+                if cycle_changed:
+                    # 周期判定变了：不重置对话（保住前缀缓存），把新周期的卡片作为本根补充发一次。
+                    block = P.cards_text_block(cards_text)
+                    if block:
+                        user = (block + "\n\n【周期判断已更新为 " + str(cycle)
+                                + "，以上为本周期参考案例；之前的对话和行情继续有效。】\n\n" + user)
+                    self._convo_cycle = cycle
+                    self._convo_cards = cards_text
                 history = self._convo
                 delta = True
             if flow_prefix:

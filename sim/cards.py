@@ -17,6 +17,7 @@ import pandas as pd
 from . import config as C
 from . import market_setup, data as D, llm
 from .card_features import features, similarity
+from . import card_feedback
 from .prompt import delta_cvd_series, fmt_price, fmt_price_signed, fmt_signed_vol, fmt_vol
 
 _cards_lock = threading.RLock()
@@ -633,14 +634,18 @@ def _trend_of(card: dict) -> str:
 
 
 def _card_rank(card: dict, query: dict, prefer_action: str) -> tuple:
-    """联合排序键：动作类型(有 prefer 时) -> 有归因(新卡) -> 相似度高 -> 动作贡献大。"""
+    """联合排序键：动作类型(有 prefer 时) -> 有归因(新卡) -> 相似度高 -> 模拟贡献 -> 历史使用效果。"""
     bucket = _action_bucket(card)
     action_rank = 0 if (prefer_action and bucket == prefer_action) else 1
     attributed = 0 if action_credit(card) is not None and card.get("fmt", 2) >= 3 else 1
     sim = similarity(query, features(_match_context(card))) if query else 0.0
     credit = action_credit(card)
     credit_abs = abs(credit) if isinstance(credit, (int, float)) else 0.0
-    return (action_rank, attributed, -sim, -credit_abs)
+    try:
+        bonus = card_feedback.card_bonus(str(card.get("card_id") or ""))
+    except Exception:
+        bonus = 0.0
+    return (action_rank, attributed, -sim, -credit_abs, -bonus)
 
 
 def _known_trend(card: dict) -> bool:
@@ -793,8 +798,19 @@ def pick_cards(cycle: str, around_time: int | None = None, market_context: dict 
     wins, losses, _ = _split_win_loss(pool)
     cap = int(getattr(C, "CARD_MAX_PER_EPISODE_IN_PROMPT", 2) or 0)
     side_n = int(C.CARDS_PER_SIDE)
-    return (_choose_mix(wins, side_n, query, prefer_action or "", cap)
-            + _choose_mix(losses, side_n, query, prefer_action or "", cap))
+    chosen = (_choose_mix(wins, side_n, query, prefer_action or "", cap)
+              + _choose_mix(losses, side_n, query, prefer_action or "", cap))
+    global _LAST_PICKED_IDS
+    _LAST_PICKED_IDS = [str(c.get("card_id", "")) for c in chosen]
+    return chosen
+
+
+_LAST_PICKED_IDS: list[str] = []
+
+
+def last_picked_ids() -> list[str]:
+    """最近一次 pick_cards 发出去的卡片 id 列表（用于效果归因/自动进化）。"""
+    return list(_LAST_PICKED_IDS)
 
 
 def _match_context(card: dict) -> dict:

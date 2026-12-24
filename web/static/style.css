@@ -621,3 +621,8 @@ details.blk pre { margin: 0; padding: 10px; max-height: 420px; overflow: auto; w
 /* 监控卡片：当前趋势状态（含"震荡区间"，同样要显示） */
 .cyc-mini { font: 600 10px var(--mono); letter-spacing: .02em; white-space: nowrap;
   margin-left: 6px; flex: none; }
+.card-feedback { margin-top: 10px; }
+.card-feedback .fb-sum { text-align: left; margin: 0 0 6px; color: var(--muted); }
+.card-feedback .fb-sum b { color: #effffb; font-family: var(--mono); }
+.card-feedback .c-tp { color: var(--tp, #5eead4); }
+.card-feedback .c-sl { color: var(--sl, #ff5c7a); }

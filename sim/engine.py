@@ -845,7 +845,9 @@ class EpisodeRunner:
             and before != st
         )
         step_extra = {"zone": zone, "trace": trace, "manual": manual,
-                      "applied": before != st, "reverse_exit": reverse_exit}
+                      "applied": before != st, "reverse_exit": reverse_exit,
+                      "cards_used": (lambda v: list(v) if isinstance(v, (list, tuple)) else [])(
+                          getattr(self.decider, "last_cards_used", None))}
         if dec.action == "cancel" and before.pending is not None:
             # 记录被撤挂单的方向，供后续挂单冷却判断（同方向撤单后 N 根内不得再挂）。
             step_extra["cancelled_order"] = asdict(before.pending)
