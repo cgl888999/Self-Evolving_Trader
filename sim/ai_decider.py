@@ -332,6 +332,8 @@ class AIDecider:
 
         卡片是 prompt 里最大的一块；每根重选会让 user 前缀每根都变，缓存完全命中
         不了。冻结后同一段里 system + 卡片都是稳定前缀，只有后面的行情/持仓在变。
+        注意：不要按空仓/持仓切换卡片文本（会让前缀失效、强制全量重置）；
+        动作类型的使用提示放在每根动态消息里（见 _cards_hint）。
         """
         if self.card_provider is None:
             return ""
@@ -350,6 +352,15 @@ class AIDecider:
         text = self.card_provider(cycle, self.around_time, **kwargs) or ""
         self._cards_text, self._cards_cycle, self._cards_age = text, cycle, 0
         return text
+
+    @staticmethod
+    def _cards_hint(state: EpisodeState) -> str:
+        """动态经验卡使用提示（放在每根变化的消息里，不改卡片前缀）。"""
+        if state.position is not None:
+            return ("【经验卡使用提示】当前持仓：优先参考上文 modify 类经验卡的止损移动/止盈延伸；"
+                    "入场卡只作结构参考。")
+        return ("【经验卡使用提示】当前空仓：优先参考上文 place_stop/place_limit 入场经验卡；"
+                "modify/cancel 卡只作持仓管理参考。")
 
     def plan(self, warmup: pd.DataFrame) -> ZonePlan:
         with _Slot(self):
@@ -452,6 +463,8 @@ class AIDecider:
         seq = self._session_seq        # 本次决策归属的会话；请求期间被重置就不算进新会话
         cards_text = self._cards_for(cycle)
         state_text = P.state_to_text(state)
+        if cards_text:
+            state_text = state_text + "\n" + self._cards_hint(state)
         # 当前 ATR，用来量 TP1 够不够 MIN_TP1_ATR
         atr = 0.0
         try:
@@ -496,13 +509,17 @@ class AIDecider:
             reset_bars = int(getattr(C, "PROMPT_DELTA_RESET_BARS", 0) or 0)
             window_start = int(ctx["time"].iloc[0])
             max_chars = int(getattr(C, "PROMPT_DELTA_MAX_CHARS", 0) or 0)
+            max_tokens = int(getattr(C, "PROMPT_DELTA_MAX_TOKENS", 0) or 0)
+            cpt = float(getattr(C, "PROMPT_DELTA_CHARS_PER_TOKEN", 1.66) or 1.66)
             convo_chars = sum(len(m.get("content") or "") for m in self._convo)
+            est_tokens = int((len(system) + convo_chars) / max(cpt, 0.1))
             reset = (not self._convo_ready
                      or self._convo_system != system
                      or self._convo_cycle != cycle
                      or (self._last_bar_time is not None and new_t < self._last_bar_time)
                      or self._convo_cards != cards_text
                      or (reset_bars > 0 and self._convo_bars >= reset_bars)
+                     or (max_tokens > 0 and est_tokens > max_tokens)
                      or (max_chars > 0 and len(system) + convo_chars > max_chars)
                      or session_changed
                      or gap_reset

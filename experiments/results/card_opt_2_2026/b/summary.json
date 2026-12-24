@@ -1,0 +1,69 @@
+{
+  "scheme": "card_opt_2_2026b",
+  "seed": 43,
+  "n": 1,
+  "elapsed_s": 544,
+  "metrics": {
+    "episodes": 1,
+    "resolved": 1,
+    "wins": 0,
+    "losses": 1,
+    "win_rate": 0.0,
+    "mean_R": -0.2788,
+    "total_R": -0.2788,
+    "avg_win": null,
+    "avg_loss": -0.2788,
+    "payoff": null,
+    "profit_factor": 0.0,
+    "best": -0.2788,
+    "worst": -0.2788,
+    "avg_calls": 19.0,
+    "outcomes": {
+      "主动平仓": 1
+    }
+  },
+  "rules": {
+    "entry_filter": true,
+    "entry_trend_min": 1,
+    "entry_ema_slope_min": 0.0,
+    "entry_ema_dist_min": 0.0,
+    "entry_stop_min_dist": 0.2,
+    "entry_breakout_min_prior_atr": 0.25,
+    "entry_htf_filter": false,
+    "entry_htf_min": 2,
+    "symbol_atr_rules": true,
+    "entry_max_chase_atr": 0.0,
+    "entry_limit_max_ext_atr": 2.0,
+    "entry_range_stop_min_dist": 0.4,
+    "entry_range_min_width_atr": 1.2,
+    "entry_allow_limit": true,
+    "ai_close_enabled": true,
+    "ai_close_max_abs_r": 0.3,
+    "ai_close_require_reversal": true,
+    "pending_max_placements": 8,
+    "pending_cancel_cooldown_bars": 4,
+    "small_tf_exit_enabled": true,
+    "small_tf_exit_bars": 15,
+    "small_tf_exit_min_r": 0.5,
+    "small_tf_hard_exit_bars": 0,
+    "trail_start": 0.5,
+    "trail_buffer": 0.5,
+    "trail_step": 0.25,
+    "pending_cancel_bars": 8,
+    "min_tp1_atr": 3.0,
+    "cards": true,
+    "cards_per_side": 30
+  },
+  "episodes": [
+    {
+      "episode_id": "ep_0001",
+      "outcome": "主动平仓",
+      "R": -0.2787500000000023,
+      "cycle": "下跌通道",
+      "calls": 19,
+      "prompt": 743081,
+      "completion": 29095,
+      "tb": "sl"
+    }
+  ]
+}

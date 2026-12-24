@@ -66,3 +66,4 @@ dist/
 build/
 data/
 *.spec.bak
+myagents_files/

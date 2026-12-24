@@ -129,15 +129,37 @@ CARD_WIN_R = 0.0                # R > 这个值 = 赢卡
 CARD_LOSS_R = 0.0              # R < 这个值 = 亏卡（R==0 不发）
 CARDS_CROSS_SYMBOL = True       # 经验卡是通用卡：所有会话共用同一卡池，选卡不看品种/周期；关掉才按品种+周期严格隔离
 CARD_REFRESH_BARS = 120         # 卡片冻结多少根再重选；大于一局最大根数 = 整局冻结，新局再选（0=每根重选）
-CARD_PROMPT_BARS = 0            # 发给模型的每段 K 线根数；0 = 不截断，发完整 CARD_RAW_BARS
-CARD_PROMPT_REASON = 0          # 理由截断字数；0 = 不截断
-CARD_PROMPT_AFTER = 0           # “之后发生”截断字数；0 = 不截断
+CARD_PROMPT_BARS = 12           # 发给模型的当前周期 K 线根数（默认截到最近 12 根，省 token）
+CARD_PROMPT_H1_BARS = 8         # 发给模型的大周期 K 线根数（默认只发最近 8 根）
+CARD_PROMPT_REASON = 350        # 理由截断字数（平均原 650 字，截到 350）
+CARD_PROMPT_AFTER = 200         # “之后发生”截断字数
+# 每局抽卡去重：入场合约最多保留几张（不同 setup 才算），modify/cancel 各最多几张
+CARD_ENTRY_MAX_PER_EPISODE = 2
+CARD_MODIFY_MAX_PER_EPISODE = 2
+CARD_CANCEL_MAX_PER_EPISODE = 1
+# 发卡时同一来源局最多发几张（0=不限），避免单局重复卡占满名额
+CARD_MAX_PER_EPISODE_IN_PROMPT = 2
+# 发卡动作类型配额（每侧赢/亏各自按比例分配，0=不启用均衡）：
+# 入场卡(place_stop/place_limit) 至少占 55%，modify 约 30%，cancel 约 15%；
+# 同一动作内再按行情趋势/方向(setup)尽量分散，避免全是同一种情况的卡。
+CARD_MIX_ENTRY_RATIO = 0.55
+CARD_MIX_MODIFY_RATIO = 0.30
+CARD_MIX_CANCEL_RATIO = 0.15
+# 入场卡内部：place_stop 与 place_limit 每种至少几张（有的话）
+CARD_MIN_LIMIT_CARDS = 1
+# 同一趋势方向(setup.trend)在一个动作配额内最多占的比例（0=不限）
+CARD_MAX_TREND_SHARE = 0.6
 
 # 提示词增量模式：一局内把完整卡片和起始行情只发一次，之后每根只追加新数据。
 # 前缀保持不变，DeepSeek 的前缀缓存可以覆盖卡片和全部历史；卡片内容不压缩、不摘要。
 PROMPT_DELTA_MODE = True
-PROMPT_DELTA_RESET_BARS = 10   # 每多少根决策重置一次完整上下文（实测 152k token，20 根历史可能接近上限，先用 10）
-PROMPT_DELTA_MAX_CHARS = 300000  # 增量历史硬上限（字符）；超过就强制重置，防止误把 RESET_BARS 设成 0/过大
+# 提高前缀缓存命中：不再按固定 10 根强制全量重置，只按 token 预算重置。
+# 实测 1 token ≈ 1.66 字符（3 局 26936 token 对应 44700 字符）。单个会话上限约 1M token，
+# 这里把增量上下文预算限制到 80 万 token（再留 20 万给回复/重试余量）。
+PROMPT_DELTA_RESET_BARS = 0      # 0 = 不按根数重置，交给 token 预算控制
+PROMPT_DELTA_MAX_TOKENS = 800000  # 会话上下文 token 上限（估算值），超过才强制全量重置
+PROMPT_DELTA_CHARS_PER_TOKEN = 1.66  # 字符→token 估算比例（基于实测）
+PROMPT_DELTA_MAX_CHARS = 1400000  # 字符硬兜底（≈84 万 token，防止字符/token 比例异常）
 PROMPT_DELTA_MAX_GAP_BARS = 10   # 断档超过这么多根：下一次全量分析、不带旧对话；不超过则增量补齐
 PROMPT_SESSION_RESET = True      # 每个交易日开盘后第一次决策：新会话、全量发送、不带旧对话
 

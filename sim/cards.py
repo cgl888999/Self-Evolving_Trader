@@ -208,6 +208,62 @@ def _credit_label(card):
         return f"旧例·整局{card['result']['R']}R，动作贡献未知"
     return f"动作{'改善' if score > 0 else '恶化' if score < 0 else '中性'} ΔR={score:+g}"
 
+def _rich_setup(win: pd.DataFrame, h1: pd.DataFrame | None = None) -> dict:
+    """经验卡匹配用的完整客观特征：当前周期 + 大周期（H1）趋势/分数/区间宽度。"""
+    out = market_setup.snapshot_features(win)
+    if h1 is not None and len(h1):
+        h = market_setup.snapshot_features(h1)
+        for key in ("trend", "bull_count", "bear_count"):
+            if key in h:
+                out[f"htf_{key}"] = h[key]
+    try:
+        out["htf_label"] = C.HIGH_TF_LABEL
+    except Exception:
+        pass
+    return out
+
+
+def _limit_episode_cards(cards: list[dict]) -> list[dict]:
+    """同一局内按动作类型限流，避免同局重复卡占满卡库：入场最多2张（不同 setup），
+    modify 最多2张、cancel 最多1张；动作贡献绝对值更大的优先保留。"""
+    entry_cap = int(getattr(C, "CARD_ENTRY_MAX_PER_EPISODE", 2) or 0)
+    modify_cap = int(getattr(C, "CARD_MODIFY_MAX_PER_EPISODE", 2) or 0)
+    cancel_cap = int(getattr(C, "CARD_CANCEL_MAX_PER_EPISODE", 1) or 0)
+
+    def score(c):
+        v = action_credit(c)
+        return abs(v) if isinstance(v, (int, float)) else -1.0
+
+    def sig(c):
+        st = c.get("setup") or {}
+        return (st.get("ema_dist_atr"), st.get("ema_slope_atr"), st.get("pos20"),
+                st.get("ret3_atr"), st.get("trend"))
+
+    kept = []
+    entries = [c for c in cards if c["decision"]["action"] in ("place_stop", "place_limit")]
+    modifies = [c for c in cards if c["decision"]["action"] == "modify"]
+    cancels = [c for c in cards if c["decision"]["action"] == "cancel"]
+    seen_sig = set()
+    for c in sorted(entries, key=score, reverse=True):
+        if len([x for x in kept if x["decision"]["action"] in ("place_stop", "place_limit")]) >= entry_cap:
+            break
+        if entry_cap <= 0:
+            break
+        sg = sig(c)
+        if sg in seen_sig:
+            continue
+        seen_sig.add(sg)
+        kept.append(c)
+    for group, cap in ((modifies, modify_cap), (cancels, cancel_cap)):
+        if cap <= 0:
+            continue
+        kept.extend(sorted(group, key=score, reverse=True)[:cap])
+    # 保持原始时间顺序便于阅读
+    order = {id(c): i for i, c in enumerate(cards)}
+    kept.sort(key=lambda c: order.get(id(c), 0))
+    return kept
+
+
 def extract_cards_from_episode(ep_dict: dict, df: pd.DataFrame) -> list[dict]:
     """整局结果、决策后的行情和动作的反事实贡献分开保存。"""
     cards = []
@@ -255,7 +311,7 @@ def extract_cards_from_episode(ep_dict: dict, df: pd.DataFrame) -> list[dict]:
         atr = float(df["atr"].iloc[j]) if "atr" in df.columns and pd.notna(df["atr"].iloc[j]) \
             else float(ep_dict.get("atr") or 0)
         zone, zone_txt = _zone_text(s, ep_dict, atr)
-        cards.append({
+        card = {
             "card_id": f"{ep_dict['episode_id']}_b{j}",
             "cycle": step_cycle,
             "fmt": 4,
@@ -263,8 +319,8 @@ def extract_cards_from_episode(ep_dict: dict, df: pd.DataFrame) -> list[dict]:
             "reaction": deepcopy(extra.get('reaction')),
             "credit_R": credit,
             "market_context": deepcopy(dec.get('market_context') or {}),
-            # 程序算的客观行情特征（趋势/EMA斜率/距均线/区间位置），发卡时用于相似度匹配
-            "setup": market_setup.snapshot_features(win),
+            # 程序算的完整客观特征（趋势/EMA斜率/距均线/区间位置/区间宽度/大周期趋势），发卡时用于相似度匹配
+            "setup": _rich_setup(win, h1),
             "flow_effect": dec.get('flow_effect') or '',
             "counterfactual": deepcopy(extra.get('counterfactual')),
             # 最近 raw_n 根原始数据 + 更早那几十根的"关键结构"（大小周期都一样）
@@ -284,8 +340,14 @@ def extract_cards_from_episode(ep_dict: dict, df: pd.DataFrame) -> list[dict]:
             "meta": {"episode": ep_dict["episode_id"], "bar_index": j,
                      "decision_time": m15_close, "end_time": end_time,
                      "real_time_start": ep_dict.get("real_time_start", 0)},
-        })
-    return cards
+        }
+        if act == "modify":
+            # modify 卡记下相对入场的变化，供 AI 判断这次调整是否合理
+            card["decision"]["change"] = {
+                "sl": dec.get("sl", 0), "tp1": dec.get("tp1", 0), "tp2": dec.get("tp2", 0),
+            }
+        cards.append(card)
+    return _limit_episode_cards(cards)
 
 
 def _load(path: Path) -> list[dict]:
@@ -411,15 +473,23 @@ def _ask_ai_keep(side_cards: list[dict], keep_n: int, side_name: str) -> list[st
     lines = []
     for n, c in enumerate(side_cards, 1):
         d = c["decision"]
+        setup = c.get("setup") or {}
+        env = ""
+        if setup:
+            env = ("  环境: " + " ".join(f"{k}={v}" for k, v in setup.items() if k in (
+                "trend", "bull_count", "bear_count", "ema_dist_atr", "ema_slope_atr",
+                "pos20", "ret3_atr", "htf_trend")) + "\n")
         lines.append(
-            f"#{n} {_credit_label(c)} 周期={c['cycle']}\n"
+            f"#{n} [{_action_bucket(c)}] {_credit_label(c)} 周期={c['cycle']}\n"
+            f"{env}"
             f"  理由: {c['reason'][:120]}\n"
             f"  决策: {d['action']} {d['side']} 入场{fmt_price(d['entry'])} 止损{fmt_price(d['sl'])} "
             f"tp1={fmt_price(d['tp1'])} tp2={fmt_price(d['tp2'])}"
         )
     system = (f"下面是同一市场周期的 {len(side_cards)} 个{side_name}交易例子(编号 1 到 {len(side_cards)})。"
               f"请选出 {keep_n} 个最有代表性、互相最不雷同的保留："
-              f"优先保留入场方式不同、理由不同、结果大小不同的；扔掉几乎重复的。\n"
+              f"优先保留入场方式不同、行情环境(setup)不同、理由不同、结果大小不同的；"
+              f"入场卡(entry)至少保留六成，不要全是 modify/cancel 或同一局的重复卡。\n"
               f'只输出 JSON: {{"keep": [选{keep_n}个编号数字], "reason": "为什么"}}')
     user = "\n\n".join(lines)
     try:
@@ -441,14 +511,63 @@ def _ask_ai_keep(side_cards: list[dict], keep_n: int, side_name: str) -> list[st
 
 
 def _fallback_keep(side_cards: list[dict], keep_n: int):
-    """AI 失败时的兜底：按 |R| 排序，留最极端的若干 + 中间均匀取。"""
-    s = sorted(side_cards, key=lambda c: (action_credit(c) is not None, abs(selection_score(c))), reverse=True)
-    if len(s) <= keep_n:
-        return s, [], "fallback(全留)"
-    # 留 |R| 最大的若干，再从剩下里均匀取补足
-    kept = s[:keep_n]
-    dropped = s[keep_n:]
-    return kept, dropped, "fallback(按|R|)"
+    """AI 失败时的兜底：按“动作类型多样性 + setup 覆盖度 + |ΔR|”综合保留。
+
+    入场卡占大头（至少约 60% 名额，不同 setup 优先），modify/cancel 各留少量代表，
+    避免压缩后全是同局重复的 modify 卡。"""
+    if len(side_cards) <= keep_n:
+        return list(side_cards), [], "fallback(全留)"
+
+    def base_score(c):
+        v = action_credit(c)
+        val = abs(v) if isinstance(v, (int, float)) else abs(selection_score(c) or 0.0)
+        return val
+
+    def setup_sig(c):
+        st = c.get("setup") or {}
+        return (st.get("trend"), round(float(st.get("ema_dist_atr") or 0), 1),
+                round(float(st.get("ema_slope_atr") or 0), 1))
+
+    entries = sorted([c for c in side_cards if _action_bucket(c) == "entry"],
+                     key=base_score, reverse=True)
+    others = sorted([c for c in side_cards if _action_bucket(c) != "entry"],
+                    key=base_score, reverse=True)
+    entry_cap = max(0, int(round(keep_n * 0.6)))
+    kept = []
+    seen_sig = set()
+    for c in entries:
+        if len(kept) >= min(entry_cap, keep_n):
+            break
+        sg = setup_sig(c)
+        # 同一 setup 最多 2 张，保证覆盖不同行情
+        if sum(1 for x in kept if setup_sig(x) == sg) >= 2:
+            continue
+        seen_sig.add(sg)
+        kept.append(c)
+    field = 0
+    for c in entries:
+        if len(kept) >= keep_n or len(kept) >= entry_cap:
+            break
+        if c not in kept:
+            kept.append(c)
+            field += 1
+    for c in others:
+        if len(kept) >= keep_n:
+            break
+        kept.append(c)
+    for c in entries:
+        if len(kept) >= keep_n:
+            break
+        if c not in kept:
+            kept.append(c)
+    for c in side_cards:
+        if len(kept) >= keep_n:
+            break
+        if c not in kept:
+            kept.append(c)
+    kept_ids = {id(c) for c in kept}
+    dropped = [c for c in side_cards if id(c) not in kept_ids]
+    return kept, dropped, "fallback(按动作/结构多样性)"
 
 
 def _log_compress(cycle, side_name, how, kept, dropped):
@@ -502,13 +621,153 @@ def card_interval(c: dict) -> str:
     return str(past.get("interval") or c.get("interval") or "15m")
 
 
-def pick_cards(cycle: str, around_time: int | None = None, market_context: dict | None = None) -> list[dict]:
+def _action_bucket(card: dict) -> str:
+    action = str((card.get("decision") or {}).get("action") or "")
+    return "entry" if action in ("place_stop", "place_limit") else (
+        "modify" if action == "modify" else "cancel")
+
+
+def _trend_of(card: dict) -> str:
+    st = card.get("setup") or {}
+    return str(st.get("trend") or "unknown")
+
+
+def _card_rank(card: dict, query: dict, prefer_action: str) -> tuple:
+    """联合排序键：动作类型(有 prefer 时) -> 有归因(新卡) -> 相似度高 -> 动作贡献大。"""
+    bucket = _action_bucket(card)
+    action_rank = 0 if (prefer_action and bucket == prefer_action) else 1
+    attributed = 0 if action_credit(card) is not None and card.get("fmt", 2) >= 3 else 1
+    sim = similarity(query, features(_match_context(card))) if query else 0.0
+    credit = action_credit(card)
+    credit_abs = abs(credit) if isinstance(credit, (int, float)) else 0.0
+    return (action_rank, attributed, -sim, -credit_abs)
+
+
+def _known_trend(card: dict) -> bool:
+    return _trend_of(card) in ("bull", "bear")
+
+
+def _choose_mix(side_cards: list[dict], limit: int, query: dict, prefer_action: str,
+                episode_cap: int) -> list[dict]:
+    """在一侧(赢/亏)里按动作类型配额均衡选卡：entry/modify/cancel 各有名额，
+    同动作内按相似度+贡献排序，并尽量分散趋势方向(setup.trend)与来源局。"""
+    if limit <= 0 or not side_cards:
+        return []
+    ranked = sorted(side_cards, key=lambda c: _card_rank(c, query, prefer_action))
+    by_bucket = {
+        "entry": [c for c in ranked if _action_bucket(c) == "entry"],
+        "modify": [c for c in ranked if _action_bucket(c) == "modify"],
+        "cancel": [c for c in ranked if _action_bucket(c) == "cancel"],
+    }
+    entry_ratio = float(getattr(C, "CARD_MIX_ENTRY_RATIO", 0.55) or 0.0)
+    modify_ratio = float(getattr(C, "CARD_MIX_MODIFY_RATIO", 0.30) or 0.0)
+    cancel_ratio = float(getattr(C, "CARD_MIX_CANCEL_RATIO", 0.15) or 0.0)
+    if entry_ratio + modify_ratio + cancel_ratio <= 0:
+        entry_ratio, modify_ratio, cancel_ratio = 0.55, 0.30, 0.15
+    total = entry_ratio + modify_ratio + cancel_ratio
+    entry_ratio, modify_ratio, cancel_ratio = entry_ratio / total, modify_ratio / total, cancel_ratio / total
+    qu_entry = int(round(limit * entry_ratio))
+    qu_modify = int(round(limit * modify_ratio))
+    qu_cancel = max(0, limit - qu_entry - qu_modify)
+    quota = {"entry": qu_entry, "modify": qu_modify, "cancel": qu_cancel}
+    max_trend_share = float(getattr(C, "CARD_MAX_TREND_SHARE", 0.6) or 0.0)
+    min_limit = int(getattr(C, "CARD_MIN_LIMIT_CARDS", 1) or 0)
+
+    chosen: list[dict] = []
+    used_ep: dict = {}
+    trend_count: dict = {}
+
+    def can_take(c: dict, bucket_total: int) -> bool:
+        ep = (c.get('meta') or {}).get('episode') or c.get('card_id') or id(c)
+        if episode_cap > 0 and used_ep.get(ep, 0) >= episode_cap:
+            return False
+        if max_trend_share > 0 and bucket_total >= 3 and _known_trend(c):
+            tr = _trend_of(c)
+            if trend_count.get(tr, 0) + 1 > max(1, int(bucket_total * max_trend_share)):
+                return False
+        return True
+
+    def take(c: dict) -> None:
+        chosen.append(c)
+        ep = (c.get('meta') or {}).get('episode') or c.get('card_id') or id(c)
+        used_ep[ep] = used_ep.get(ep, 0) + 1
+        if _known_trend(c):
+            tr = _trend_of(c)
+            trend_count[tr] = trend_count.get(tr, 0) + 1
+
+    got = {"entry": 0, "modify": 0, "cancel": 0}
+    # 1) 入场配额：先保证 place_limit 至少 min_limit 张（若池里有），再按排名补 place_stop
+    entry_pool = by_bucket["entry"]
+    if quota["entry"] > 0 and min_limit > 0:
+        limits = [c for c in entry_pool
+                  if str((c.get("decision") or {}).get("action")) == "place_limit"]
+        for c in limits:
+            if got["entry"] >= min(quota["entry"], min_limit):
+                break
+            if c not in chosen and can_take(c, quota["entry"]):
+                take(c)
+                got["entry"] += 1
+    for c in entry_pool:
+        if got["entry"] >= quota["entry"]:
+            break
+        if c in chosen:
+            continue
+        if can_take(c, quota["entry"]):
+            take(c)
+            got["entry"] += 1
+
+    # 2) modify / cancel 配额
+    for bucket in ("modify", "cancel"):
+        for c in by_bucket[bucket]:
+            if got[bucket] >= quota[bucket]:
+                break
+            if c in chosen:
+                continue
+            if can_take(c, quota[bucket]):
+                take(c)
+                got[bucket] += 1
+
+    # 3) 某动作池不足时，先按剩余配额从其它动作补（仍受配额约束），
+    #    最后才不限动作按总排名补齐，尽量保持动作类型均衡。
+    if len(chosen) < limit:
+        for bucket in ("entry", "modify", "cancel"):
+            for c in by_bucket[bucket]:
+                if len(chosen) >= limit or got[bucket] >= quota[bucket]:
+                    break
+                if c in chosen:
+                    continue
+                ep = (c.get('meta') or {}).get('episode') or c.get('card_id') or id(c)
+                if episode_cap > 0 and used_ep.get(ep, 0) >= episode_cap:
+                    continue
+                take(c)
+                got[bucket] += 1
+    if len(chosen) < limit:
+        for c in ranked:
+            if len(chosen) >= limit:
+                break
+            if c in chosen:
+                continue
+            ep = (c.get('meta') or {}).get('episode') or c.get('card_id') or id(c)
+            if episode_cap > 0 and used_ep.get(ep, 0) >= episode_cap:
+                continue
+            take(c)
+    out = chosen[:limit]
+    # 输出顺序：当前状态对应的动作类型靠前（配额不变）；同动作里带明确趋势方向的新卡靠前
+    out.sort(key=lambda c: (0 if _action_bucket(c) == (prefer_action or "") else 1,
+                            0 if _known_trend(c) or _trend_of(c) == "none" else 1,
+                            0 if action_credit(c) is not None and c.get("fmt", 2) >= 3 else 1))
+    return out
+
+
+def pick_cards(cycle: str, around_time: int | None = None, market_context: dict | None = None,
+               *, prefer_action: str | None = None) -> list[dict]:
     """只用已结束的训练局。相似度不看结果；缺失字段不加分，旧卡可兜底。
 
     默认经验卡是“通用卡”：所有会话共用同一个卡池，选卡只看周期类别、环境
     相似度和动作归因/结果，不看品种、不看周期。会话自己的品种/周期只用于
     行情、持仓、挂单等实时上下文隔离。
     CARDS_CROSS_SYMBOL=False 时才退化成按品种+周期严格过滤。
+    prefer_action 仅影响同配额内的排序，不改变各动作类型的配额（保持均衡）。
     """
     context = market_context or {}
     query = features(context)
@@ -518,7 +777,7 @@ def pick_cards(cycle: str, around_time: int | None = None, market_context: dict 
     with _cards_lock:
         cards = load_cards(cycle)
     for c in cards:
-        meta = c['meta']
+        meta = c.get('meta') or {}
         start = meta.get('real_time_start', 0)
         end = meta.get('end_time') or start
         if not D.is_train(start) or not D.is_train(end) or _overlaps(c, around_time):
@@ -531,11 +790,11 @@ def pick_cards(cycle: str, around_time: int | None = None, market_context: dict 
             if current_symbol and card_symbol(c) != current_symbol:
                 continue
         pool.append(c)
-    if query:
-        pool.sort(key=lambda c: similarity(query, features(_match_context(c))), reverse=True)
-    pool.sort(key=lambda c: action_credit(c) is not None, reverse=True)
     wins, losses, _ = _split_win_loss(pool)
-    return wins[:C.CARDS_PER_SIDE] + losses[:C.CARDS_PER_SIDE]
+    cap = int(getattr(C, "CARD_MAX_PER_EPISODE_IN_PROMPT", 2) or 0)
+    side_n = int(C.CARDS_PER_SIDE)
+    return (_choose_mix(wins, side_n, query, prefer_action or "", cap)
+            + _choose_mix(losses, side_n, query, prefer_action or "", cap))
 
 
 def _match_context(card: dict) -> dict:
@@ -621,13 +880,15 @@ def _scale_note(chosen: list[dict], context: dict) -> str:
             "请只看结构、形态和动作，**不要把案例里的具体价位当作当前品种的入场/止损/止盈**。")
 
 
-def pick_cards_text(cycle: str, around_time: int | None = None, market_context: dict | None = None) -> str:
-    chosen = pick_cards(cycle, around_time, market_context)
+def pick_cards_text(cycle: str, around_time: int | None = None, market_context: dict | None = None,
+                    *, prefer_action: str | None = None) -> str:
+    chosen = pick_cards(cycle, around_time, market_context, prefer_action=prefer_action)
     if not chosen:
         return ""
     note = _scale_note(chosen, market_context or {})
     raw_h = "开,高,低,收,ema20,量"
     bars_n = int(getattr(C, "CARD_PROMPT_BARS", 0) or 0)
+    h1_bars_n = int(getattr(C, "CARD_PROMPT_H1_BARS", 0) or 0)
     lines = []
     for i, c in enumerate(chosen, 1):
         d = c["decision"]
@@ -639,9 +900,11 @@ def pick_cards_text(cycle: str, around_time: int | None = None, market_context: 
         if not isinstance(digits, int):
             digits = 2                    # 早期卡没有 digits：旧卡都是 XAUUSD 2 位
         parts = [f"[例{i} {_credit_label(c)} 周期={c['cycle']} 时框={card_base}]"]
-        env = features(c.get('market_context'))
+        env = features(_match_context(c))
         if env:
             parts.append('当时环境: ' + ' '.join(f'{k}={round(v, 4) if isinstance(v, float) else v}' for k, v in env.items()))
+        elif c.get('setup'):
+            parts.append('当时结构: ' + ' '.join(f'{k}={v}' for k, v in c['setup'].items()))
         if c.get('flow_effect'):
             parts.append('订单流影响: ' + c['flow_effect'])
         cf = c.get('counterfactual') or {}
@@ -665,12 +928,13 @@ def pick_cards_text(cycle: str, around_time: int | None = None, market_context: 
             parts.append(f"当时支撑阻力: {c['zone_text']}")
         if c.get("zone_reason"):
             parts.append(f"支撑阻力理由: {_clip_text(c['zone_reason'], C.CARD_PROMPT_REASON)}")
-        for name, struct, raw in ((f"{card_high}大周期", c.get("h1_struct", ""), c.get("h1_bars", "")),
-                                  (f"{card_base}", c.get("bars_struct", ""), c.get("bars", ""))):
+        for name, struct, raw, limit in (
+                (f"{card_high}大周期", c.get("h1_struct", ""), c.get("h1_bars", ""), h1_bars_n or bars_n),
+                (f"{card_base}", c.get("bars_struct", ""), c.get("bars", ""), bars_n)):
             if struct:
                 parts.append(f"{name} 较早走势(只列关键结构):\n{_indent(struct)}")
             if raw:
-                raw = _tail_rows(raw, bars_n)
+                raw = _tail_rows(raw, limit)
                 rows = raw.split(";")
                 cols = len(rows[0].split(",")) if rows else 0
                 hdr = "开,高,低,收,ema20,量,净量,cvd" if cols >= 8 else raw_h
@@ -683,6 +947,10 @@ def pick_cards_text(cycle: str, around_time: int | None = None, market_context: 
         # 只在开仓卡(place_stop/place_limit)上显示，modify/cancel 卡不重复。
         if c.get("after") and d.get("action") in ("place_stop", "place_limit"):
             parts.append(f"之后发生: {_clip_text(c['after'], C.CARD_PROMPT_AFTER)}")
+        if d.get("action") == "modify" and d.get("change"):
+            ch = d["change"]
+            parts.append(f"本次调整目标: 止损{fmt_price(ch.get('sl', 0), digits)} "
+                         f"tp1={fmt_price(ch.get('tp1', 0), digits)} tp2={fmt_price(ch.get('tp2', 0), digits)}")
         total = f"{res['R']}R" if res['R'] is not None else '无成交收益'
         parts.append(f"整局结果（不代表每步贡献）: {res['outcome']} {total}")
         lines.append("\n".join(parts))
@@ -691,5 +959,10 @@ def pick_cards_text(cycle: str, around_time: int | None = None, market_context: 
 
 
 def make_provider():
-    """兼容原有双参数调用，第三参数为当前市场环境。"""
-    return pick_cards_text
+    """兼容原有双参数调用，第三参数为当前市场环境（可带 prefer_action）。"""
+    def provider(cycle, around_time=None, market_context=None, **kw):
+        prefer = kw.get("prefer_action")
+        if prefer is None and isinstance(market_context, dict):
+            prefer = market_context.get("prefer_action")
+        return pick_cards_text(cycle, around_time, market_context, prefer_action=prefer)
+    return provider

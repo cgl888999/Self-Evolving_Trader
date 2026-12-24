@@ -113,3 +113,61 @@ def test_cards_warn_when_price_scale_differs(monkeypatch):
     assert '42.50' not in silver          # 现价不写进卡片块，保证前缀可缓存
     gold = K.pick_cards_text(CYCLE, None, {'symbol': 'XAUUSD', 'price': 4100.0})
     assert '案例价位约 4054.19' in gold   # 通用卡对所有品种都给同一段提示
+
+
+def test_card_action_preference_and_episode_cap(monkeypatch):
+    monkeypatch.setattr(K.D, 'is_train', lambda *_: True)
+    monkeypatch.setattr(K.C, 'CARDS_PER_SIDE', 5)
+    monkeypatch.setattr(K.C, 'CARD_MAX_PER_EPISODE_IN_PROMPT', 2)
+    def mk(cid, ep, action, R, credit):
+        return {'card_id': cid, 'cycle': CYCLE, 'fmt': 4,
+                'meta': {'episode': ep, 'real_time_start': 0, 'end_time': 0},
+                'result': {'R': R}, 'counterfactual': {'delta_R': credit},
+                'decision': {'action': action, 'side': 'buy', 'entry': 1, 'sl': 0.5, 'tp1': 2, 'tp2': 3},
+                'setup': {'trend': 'bull', 'ema_dist_atr': 1.0},
+                'market_context': {}, 'reason': 'r', 'after': '', 'bars': '', 'h1_bars': ''}
+    cards = [mk('m1', 'e1', 'modify', 1, 1), mk('m2', 'e1', 'modify', 1, 1),
+             mk('m3', 'e1', 'modify', 1, 1), mk('s1', 'e2', 'place_stop', 1, 1),
+             mk('s2', 'e2', 'place_stop', 1, 1), mk('s3', 'e2', 'place_stop', 1, 1)]
+    monkeypatch.setattr(K, 'load_cards', lambda _: cards)
+    picked = K.pick_cards(CYCLE, None, {}, prefer_action='entry')
+    acts = [c['decision']['action'] for c in picked]
+    assert picked and acts[0] == 'place_stop'
+    # 动作类型均衡：入场卡配额(≥55%)多于 modify/cancel，同时不会完全没有 modify
+    assert acts.count('place_stop') >= acts.count('modify')
+    assert acts.count('place_stop') >= 1 and acts.count('modify') >= 1
+    picked_m = K.pick_cards(CYCLE, None, {}, prefer_action='modify')
+    acts_m = [c['decision']['action'] for c in picked_m]
+    assert acts_m[0] == 'modify'
+    # prefer_action 只改同配额内顺序，不改变动作配额
+    assert sorted(acts) == sorted(acts_m)
+    # 单局来源局最多 2 张
+    assert sum(1 for c in picked if c['meta']['episode'] == 'e2') <= 2
+    assert sum(1 for c in picked if c['meta']['episode'] == 'e1') <= 2
+
+
+def test_extract_limits_same_episode_cards(monkeypatch):
+    monkeypatch.setattr(K.D, 'h1_closed_before', lambda *args: pd.DataFrame())
+    n = 60
+    df = pd.DataFrame({'time': [1000 + i * 900 for i in range(n)],
+                       'open': [3 + i * 0.01 for i in range(n)],
+                       'high': [4 + i * 0.01 for i in range(n)],
+                       'low': [2 + i * 0.01 for i in range(n)],
+                       'close': [3 + i * 0.01 for i in range(n)], 'atr': [1] * n})
+    ep = {'episode_id': 'lim', 'cycle': CYCLE, 'real_time_start': 1, 'result_R': 1.0,
+          'steps': [
+              {'bar_index': 50, 'decision': {'action': 'place_stop', 'side': 'buy', 'entry': 3, 'sl': 2, 'tp1': 4, 'tp2': 5},
+               'extra': {'counterfactual': {'delta_R': 1.0}}},
+              {'bar_index': 51, 'decision': {'action': 'place_stop', 'side': 'buy', 'entry': 3.2, 'sl': 2.2, 'tp1': 4.2, 'tp2': 5.2},
+               'extra': {'counterfactual': {'delta_R': 0.8}}},
+              {'bar_index': 52, 'decision': {'action': 'place_stop', 'side': 'buy', 'entry': 3.5, 'sl': 2.5, 'tp1': 4.5, 'tp2': 5.5},
+               'extra': {'counterfactual': {'delta_R': 0.5}}},
+              {'bar_index': 53, 'decision': {'action': 'modify', 'sl': 3.1},
+               'extra': {'counterfactual': {'delta_R': 0.2}}},
+              {'bar_index': 54, 'decision': {'action': 'modify', 'sl': 3.3},
+               'extra': {'counterfactual': {'delta_R': 0.4}}},
+          ]}
+    cards = K.extract_cards_from_episode(ep, df)
+    ent = [c for c in cards if c['decision']['action'] == 'place_stop']
+    assert len(ent) <= 2
+    assert all('bull_count' in c['setup'] or 'trend' in c['setup'] for c in cards)

@@ -291,3 +291,15 @@ def test_aux_data_disappearing_is_stated(monkeypatch):
     box["on"] = False
     ai.decide(_ctx(31), state)
     assert "本根没有提供（上一根那份已不适用" in calls[1]["user"]
+
+
+def test_delta_resets_when_token_budget_exceeded(monkeypatch):
+    calls = []
+    ai = _ai(monkeypatch, calls)
+    monkeypatch.setattr(C, "PROMPT_DELTA_MAX_TOKENS", 100)   # 极小预算，第二根就会超
+    state = EpisodeState()
+    ai.decide(_ctx(30), state)
+    ai.decide(_ctx(31), state)
+    assert calls[0]["history"] is not None and len(calls[0]["history"]) == 1
+    # 第二根估算 token 超预算 -> 重新全量（history 只剩卡片）
+    assert calls[1]["history"] is not None and len(calls[1]["history"]) == 1

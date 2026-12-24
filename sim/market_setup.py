@@ -195,8 +195,9 @@ def snapshot_features(df: pd.DataFrame | None) -> dict:
     """经验卡匹配用的紧凑特征（不含价格单位）。"""
     ev = evaluate(df)
     out = {k: ev[k] for k in SETUP_KEYS if k in ev}
-    if ev.get("trend"):
-        out["trend"] = ev["trend"]
+    for key in ("trend", "bull_count", "bear_count", "range10_width_atr"):
+        if key in ev:
+            out[key] = ev[key]
     return out
 
 

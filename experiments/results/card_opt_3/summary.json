@@ -1,0 +1,89 @@
+{
+  "scheme": "card_opt_3",
+  "seed": 42,
+  "n": 3,
+  "elapsed_s": 1372,
+  "metrics": {
+    "episodes": 3,
+    "resolved": 3,
+    "wins": 0,
+    "losses": 3,
+    "win_rate": 0.0,
+    "mean_R": -1.0,
+    "total_R": -3.0,
+    "avg_win": null,
+    "avg_loss": -1.0,
+    "payoff": null,
+    "profit_factor": 0.0,
+    "best": -1.0,
+    "worst": -1.0,
+    "avg_calls": 15.3,
+    "outcomes": {
+      "止损": 3
+    }
+  },
+  "rules": {
+    "entry_filter": true,
+    "entry_trend_min": 1,
+    "entry_ema_slope_min": 0.0,
+    "entry_ema_dist_min": 0.0,
+    "entry_stop_min_dist": 0.2,
+    "entry_breakout_min_prior_atr": 0.25,
+    "entry_htf_filter": false,
+    "entry_htf_min": 2,
+    "symbol_atr_rules": true,
+    "entry_max_chase_atr": 0.0,
+    "entry_limit_max_ext_atr": 2.0,
+    "entry_range_stop_min_dist": 0.4,
+    "entry_range_min_width_atr": 1.2,
+    "entry_allow_limit": true,
+    "ai_close_enabled": true,
+    "ai_close_max_abs_r": 0.3,
+    "ai_close_require_reversal": true,
+    "pending_max_placements": 8,
+    "pending_cancel_cooldown_bars": 4,
+    "small_tf_exit_enabled": true,
+    "small_tf_exit_bars": 15,
+    "small_tf_exit_min_r": 0.5,
+    "small_tf_hard_exit_bars": 0,
+    "trail_start": 0.5,
+    "trail_buffer": 0.5,
+    "trail_step": 0.25,
+    "pending_cancel_bars": 8,
+    "min_tp1_atr": 3.0,
+    "cards": true,
+    "cards_per_side": 30
+  },
+  "episodes": [
+    {
+      "episode_id": "ep_0001",
+      "outcome": "止损",
+      "R": -1.0,
+      "cycle": "极速上涨",
+      "calls": 9,
+      "prompt": 242318,
+      "completion": 16759,
+      "tb": "sl"
+    },
+    {
+      "episode_id": "ep_0002",
+      "outcome": "止损",
+      "R": -1.0,
+      "cycle": "震荡区间",
+      "calls": 16,
+      "prompt": 462298,
+      "completion": 17200,
+      "tb": "sl"
+    },
+    {
+      "episode_id": "ep_0003",
+      "outcome": "止损",
+      "R": -1.0,
+      "cycle": "震荡区间",
+      "calls": 21,
+      "prompt": 643142,
+      "completion": 34342,
+      "tb": "sl"
+    }
+  ]
+}
