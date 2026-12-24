@@ -210,8 +210,8 @@ ENTRY_RANGE_MIN_WIDTH_ATR = 1.2
 # 总R +10.49→+13.11R、最大回撤 -4.69→-3.34R；硬性最多持仓 N 根会砍掉大趋势盈利单，
 # 因此默认只做“到期不达标离场”，硬上限 SMALL_TF_HARD_EXIT_BARS 默认 0 关闭。
 SMALL_TF_EXIT_ENABLED = True
-SMALL_TF_EXIT_BARS = 10          # 成交后第 N 根已收盘 K 线检查一次（0=关闭）
-SMALL_TF_EXIT_MIN_R = 0.25       # 到期时收盘浮盈 < 0.25R 就离场；>= 0.25R 留给移动止损/止盈
+SMALL_TF_EXIT_BARS = 15          # 成交后第 N 根已收盘 K 线检查一次（原 10 → 15）
+SMALL_TF_EXIT_MIN_R = 0.5        # 到期时收盘浮盈 < 0.5R 就离场；>= 0.5R 留给移动止损/止盈（原 0.25）
 SMALL_TF_HARD_EXIT_BARS = 0      # 可选硬性持仓上限（根数，0=不限制）
 
 # 挂单频率限制（防止 AI 反复挂撤、白烧调用）：
