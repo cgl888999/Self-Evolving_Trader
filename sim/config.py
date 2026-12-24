@@ -285,7 +285,6 @@ CARD_FEEDBACK_FILE = "_feedback.jsonl"      # 每步使用效果反馈（位于 
 CARD_EVOLVE_ENABLED = True                # 发卡/压缩时自动启用使用反馈加分与低效卡归档
 CARD_RETIRE_MIN_USES = 5                  # 被使用至少这么多次才考虑归档（样本不足不下结论）
 CARD_RETIRE_AVG_DELTA_R = -0.3            # 平均 ΔR 低于此值 -> 判定负贡献
-CARD_RETIRE_STREAK = 3                    # 连续包数（或窗口）判定；当前按“最近反馈窗口”
 CARD_RETIRE_WINDOW = 12                   # 只看每张卡最近 N 条反馈记录
 CARD_FEEDBACK_MAX_BYTES = 8_000_000       # _feedback.jsonl 超过 8MB 自动轮转归档到 feedback_archive/
 CARD_FEEDBACK_KEEP_TAIL = 2000            # 轮转后保留最近多少条

@@ -153,8 +153,13 @@ def _rotate_if_needed() -> None:
         old_lines, tail = lines[:-keep_tail] if keep_tail > 0 else lines, (lines[-keep_tail:] if keep_tail > 0 else [])
         adir = _archive_dir()
         adir.mkdir(parents=True, exist_ok=True)
-        target = adir / f"feedback_{int(time.time())}.jsonl"
-        with target.open("w", encoding="utf-8") as fh:
+        stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime())
+        target = adir / f"feedback_{stamp}_{int(time.time() * 1000) % 1000:03d}.jsonl"
+        n = 1
+        while target.exists():
+            target = adir / f"feedback_{stamp}_{int(time.time() * 1000) % 1000:03d}_{n}.jsonl"
+            n += 1
+        with target.open("x", encoding="utf-8") as fh:
             fh.write("\n".join(old_lines) + "\n")
         tmp = path.with_suffix(".jsonl.tmp")
         with tmp.open("w", encoding="utf-8") as fh:
@@ -171,7 +176,13 @@ def recent_stats(window: int | None = None) -> dict[str, dict]:
         lines = path.read_text(encoding="utf-8").splitlines()
     except OSError:
         return {}
-    n = int(window if window is not None else getattr(C, "CARD_RETIRE_WINDOW", 12) or 12)
+    raw_w = window if window is not None else getattr(C, "CARD_RETIRE_WINDOW", 12)
+    try:
+        n = int(raw_w)
+    except (TypeError, ValueError):
+        n = 12
+    if n <= 0:
+        return {}
     with _lock:
         per: dict[str, list] = {}
         for line in lines:
@@ -206,8 +217,16 @@ def retire_candidates() -> list[dict]:
     """低效卡候选：最近窗口平均 ΔR 明显为负且样本足够；只返回候选，由 cards.py 归档。"""
     if not bool(getattr(C, "CARD_EVOLVE_ENABLED", True)):
         return []
-    min_n = int(getattr(C, "CARD_RETIRE_MIN_USES", 5) or 5)
-    th = float(getattr(C, "CARD_RETIRE_AVG_DELTA_R", -0.3) or -0.3)
+    try:
+        min_n = int(getattr(C, "CARD_RETIRE_MIN_USES", 5))
+    except (TypeError, ValueError):
+        min_n = 5
+    try:
+        th = float(getattr(C, "CARD_RETIRE_AVG_DELTA_R", -0.3))
+    except (TypeError, ValueError):
+        th = -0.3
+    if min_n <= 0:
+        return []
     out = []
     for cid, st in recent_stats().items():
         if st["n"] >= min_n and st["avg_delta_R"] <= th:
