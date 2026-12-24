@@ -773,6 +773,9 @@ class EpisodeRunner:
             limit_bars = int(getattr(C, "PENDING_CANCEL_BARS", 8) or 0)
             if limit_bars > 0 and self._pending_age_bars(j) >= limit_bars:
                 self._expire_pending(j, bar_time, limit_bars)
+        # 均线走平/跌回均线：TP1 后趋势动能衰竭，按收盘价平掉剩余仓位。
+        if st.position is not None and self._ema_flat_exit(df, j):
+            return
         # 小周期时间管理：持仓到期仍没有走出最低浮盈 -> 按收盘价离场，换下一次小周期机会。
         if st.position is not None and self._small_tf_time_exit(df, j):
             return
@@ -939,6 +942,39 @@ class EpisodeRunner:
             "open": close, "high": close, "low": close, "close": close,
         }
         self._finish_auto_exit(j, bar, close, outcome)
+        return True
+
+    def _ema_flat_exit(self, df, j) -> bool:
+        """均线走平/跌回均线离场：TP1 已平半仓后，EMA20 走平或价格收回均线另一侧 → 按收盘价平掉剩余仓位。"""
+        if not getattr(C, "EMA_FLAT_EXIT_ENABLED", True):
+            return False
+        st = self.state
+        p = st.position
+        if p is None or self.ep is None:
+            return False
+        if getattr(C, "EMA_FLAT_EXIT_REQUIRE_HALF", True) and not p.half_closed:
+            return False
+        look = int(getattr(C, "EMA_FLAT_EXIT_LOOKBACK", 5) or 5)
+        try:
+            if "ema20" not in df.columns or j - look < 0 or j >= len(df):
+                return False
+            ema_now = float(df["ema20"].iloc[j])
+            ema_prev = float(df["ema20"].iloc[j - look])
+            close = float(df["close"].iloc[j])
+            atr = float(df["atr"].iloc[j]) if "atr" in df.columns else 0.0
+        except Exception:
+            return False
+        if not all(math.isfinite(x) for x in (ema_now, ema_prev, close)) or atr <= 0:
+            return False
+        direction = 1 if p.side == "buy" else -1
+        slope_atr = direction * (ema_now - ema_prev) / atr
+        flat = slope_atr <= float(getattr(C, "EMA_FLAT_EXIT_SLOPE_ATR", 0.1) or 0.0) + 1e-9
+        lost = bool(getattr(C, "EMA_FLAT_EXIT_LOSE_EMA", True)) and direction * (close - ema_now) < 0
+        if not (flat or lost):
+            return False
+        outcome = "均线走平离场" if flat else "跌破均线离场"
+        st.pending = None
+        self._finish_auto_exit(j, df.iloc[j], close, outcome)
         return True
 
     def _close_blocked(self, st, df, j, bar) -> str:

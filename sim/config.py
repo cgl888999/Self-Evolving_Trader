@@ -231,6 +231,16 @@ ENTRY_RANGE_MIN_WIDTH_ATR = 1.2
 # 移动止损/止盈拿。依据 episodes_live 复盘：37 笔保留单中 N=10/0.25R 可把胜率 54%→62%、
 # 总R +10.49→+13.11R、最大回撤 -4.69→-3.34R；硬性最多持仓 N 根会砍掉大趋势盈利单，
 # 因此默认只做“到期不达标离场”，硬上限 SMALL_TF_HARD_EXIT_BARS 默认 0 关闭。
+# 均线走平离场：TP1 已平半仓后（剩半仓止损在入场价），若 EMA20 斜率走平/转弱，
+# 或收盘重新跌回 EMA20 另一侧，说明趋势动能衰竭，按收盘价平掉剩余半仓，不等回撤到入场价。
+# 复盘（历史 125 笔、当前规则 53 笔）：53 笔 32 胜、总 R 20.32 → 32 胜、总 R 21.30R，
+# 盈亏比 1.55→1.59，回撤不变；只改 6 笔且全部是少亏或多拿。
+EMA_FLAT_EXIT_ENABLED = True
+EMA_FLAT_EXIT_SLOPE_ATR = 0.1       # 顺势 EMA20 最近5根斜率 <= 该 ATR 倍数视为走平
+EMA_FLAT_EXIT_LOOKBACK = 5
+EMA_FLAT_EXIT_REQUIRE_HALF = True   # True=只在 TP1 平半仓后启用（避免砍掉没走出来的整仓）
+EMA_FLAT_EXIT_LOSE_EMA = True       # 收盘回落到 EMA20 另一侧也触发
+
 SMALL_TF_EXIT_ENABLED = True
 SMALL_TF_EXIT_BARS = 15          # 成交后第 N 根已收盘 K 线检查一次（原 10 → 15）
 SMALL_TF_EXIT_MIN_R = 0.5        # 到期时收盘浮盈 < 0.5R 就离场；>= 0.5R 留给移动止损/止盈（原 0.25）

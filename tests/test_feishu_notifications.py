@@ -49,6 +49,9 @@ class FeishuNotificationTests(unittest.TestCase):
         self._entry_filter = patch.object(E.C, "ENTRY_FILTER_ENABLED", False)
         self._entry_filter.start()
         self.addCleanup(self._entry_filter.stop)
+        self._ema_exit = patch.object(E.C, "EMA_FLAT_EXIT_ENABLED", False)
+        self._ema_exit.start()
+        self.addCleanup(self._ema_exit.stop)
 
     def _run_bar_and_notify(self, eng, df, j, sent):
         prev_order = dataclasses.replace(eng.runner.state.pending) if eng.runner.state.pending else None
