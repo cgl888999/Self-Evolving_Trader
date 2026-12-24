@@ -1,0 +1,107 @@
+{
+  "scheme": "current_rules_10_no_ai",
+  "seed": 42,
+  "elapsed_s": 11,
+  "metrics": {
+    "episodes": 10,
+    "resolved": 10,
+    "wins": 5,
+    "losses": 5,
+    "win_rate": 0.5,
+    "total_R": 0.2525,
+    "mean_R": 0.0252,
+    "avg_win": 0.6411,
+    "avg_loss": -0.5906,
+    "payoff": 1.0855,
+    "profit_factor": 1.0855,
+    "best": 1.7308,
+    "worst": -1.0,
+    "outcomes": {
+      "止损": 4,
+      "小周期时间止损": 5,
+      "止盈": 1
+    }
+  },
+  "episodes": [
+    {
+      "id": "rule_01",
+      "start_index": 14807,
+      "start_time": 1723720500,
+      "outcome": "止损",
+      "R": 1.0353968602132273,
+      "steps": 12
+    },
+    {
+      "id": "rule_02",
+      "start_index": 5268,
+      "start_time": 1711018800,
+      "outcome": "小周期时间止损",
+      "R": -0.3705505368045706,
+      "steps": 16
+    },
+    {
+      "id": "rule_03",
+      "start_index": 53762,
+      "start_time": 1776053700,
+      "outcome": "止损",
+      "R": -1.0,
+      "steps": 34
+    },
+    {
+      "id": "rule_04",
+      "start_index": 35850,
+      "start_time": 1751957100,
+      "outcome": "止损",
+      "R": -1.0,
+      "steps": 55
+    },
+    {
+      "id": "rule_05",
+      "start_index": 10226,
+      "start_time": 1717671600,
+      "outcome": "小周期时间止损",
+      "R": 0.1584364501686325,
+      "steps": 13
+    },
+    {
+      "id": "rule_06",
+      "start_index": 46332,
+      "start_time": 1765823400,
+      "outcome": "止损",
+      "R": 0.03349374418841497,
+      "steps": 78
+    },
+    {
+      "id": "rule_07",
+      "start_index": 41562,
+      "start_time": 1759403700,
+      "outcome": "小周期时间止损",
+      "R": 0.24734331972612736,
+      "steps": 14
+    },
+    {
+      "id": "rule_08",
+      "start_index": 8981,
+      "start_time": 1715973300,
+      "outcome": "小周期时间止损",
+      "R": -0.15647115442515858,
+      "steps": 14
+    },
+    {
+      "id": "rule_09",
+      "start_index": 65428,
+      "start_time": 1791381600,
+      "outcome": "止盈",
+      "R": 1.73076923076925,
+      "steps": 8
+    },
+    {
+      "id": "rule_10",
+      "start_index": 32133,
+      "start_time": 1747048500,
+      "outcome": "小周期时间止损",
+      "R": -0.4259357012620087,
+      "steps": 13
+    }
+  ]
+}
