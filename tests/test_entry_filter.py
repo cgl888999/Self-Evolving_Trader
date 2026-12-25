@@ -205,3 +205,12 @@ def test_close_action_can_be_disabled(monkeypatch):
     assert not r.done and r.state.position is not None
     step = r.ep.steps[-1]
     assert step["extra"]["applied"] is False and "已禁用主动平仓" in step["decision"]["reason"]
+
+
+def test_default_config_enables_higher_timeframe_confirmation():
+    """当前保守方案：默认开启大周期确认（≥3/6），提示词要同步告诉 AI 这条硬性规则。"""
+    assert C.ENTRY_HTF_FILTER_ENABLED is True
+    assert C.ENTRY_HTF_MIN_SCORE == 3
+    text = P.decide_system()
+    assert "大周期" in text and "至少 3/6" in text
+    assert "不强制大周期趋势分门槛" not in text
