@@ -67,3 +67,6 @@ build/
 data/
 *.spec.bak
 myagents_files/
+
+# 导出交易数据的
+exports/
