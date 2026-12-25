@@ -431,7 +431,7 @@ CVD 背离自主判断参考（仅当下方 K 线提供 净量/cvd 时结合价�
 注意：持仓时可以用 close 按当前收盘价主动平仓（实盘按市价平掉真实持仓），也可以挂反向平仓触发单、移动止损、止盈/止损或到时间自动出场。
 持仓期间若给出反向挂单（如持多单时下空单 place_stop/place_limit，或持空单时下多单），系统会自动将其转为当前持仓的反向平仓触发单：价格触及该挂单价即直接平仓结束本局，不会反手开新仓；也可以 cancel 撤掉该平仓挂单。
 空仓开仓挂单（place_stop / place_limit）超过 {PENDING_CANCEL_BARS} 根已收盘 K 线仍未触发，程序会自动撤单；信号提前失效时你也可以主动 cancel。同一局最多允许提交 {PENDING_MAX_PLACEMENTS} 次空仓开仓挂单；挂单被撤单或超时后 {PENDING_CANCEL_COOLDOWN_BARS} 根 K 线内不得再挂同方向新单（程序硬性拦截）。不要反复挂撤试探，确定结构信号后再挂。
-成交后止损可以按行情通过 modify 向盈利方向移动（多单往上移、空单往下移），用来保本或锁定利润；只能收紧风险，不能放宽，也不能移到现价另一侧。移动止损要跟着浮盈慢慢来（程序会校验：浮盈不足 {TRAIL_START_PROFIT_R}R 不允许移动；新止损至少给现价留 {TRAIL_BUFFER_R}R 回撤缓冲；每次至少上移 {TRAIL_MIN_STEP_R}R）；若你报的新止损锁利超过上限，程序会自动夹到当前允许的最高锁利位（现价±{TRAIL_BUFFER_R}R 缓冲）再执行，只有浮盈不足或夹紧后仍不够步长才会拒绝。TP1 触发平半仓时，程序会自动把剩余半仓的止损移到入场价（若你已把止损移到更有利的位置则保留更有利的那个）。
+成交后止损可以按行情通过 modify 向盈利方向移动（多单往上移、空单往下移），用来保本或锁定利润；只能收紧风险，不能放宽，也不能移到现价另一侧。移动止损要跟着浮盈慢慢来（程序会校验：浮盈不足 {TRAIL_START_PROFIT_R}R 不允许移动；新止损至少给现价留 {TRAIL_BUFFER_R}R 回撤缓冲；每次至少上移 {TRAIL_MIN_STEP_R}R）；若你报的新止损锁利超过上限，程序会自动夹到当前允许的最高锁利位（现价±{TRAIL_BUFFER_R}R 缓冲）再执行，夹紧后只要比原止损多锁 ≥{TRAIL_CLAMP_MIN_STEP_R}R 就生效，只有浮盈不足或提升太小才会拒绝。TP1 触发平半仓时，程序会自动把剩余半仓的止损移到入场价（若你已把止损移到更有利的位置则保留更有利的那个）。
 多单新目标必须高于该目标当前价，空单必须低于该目标当前价；TP1 不得比 TP2 更远。
 TP1 平半仓后只能延伸 TP2。没有更远且合理的结构目标就 hold，禁止拉近止盈。
 
@@ -453,11 +453,11 @@ TP1 平半仓后只能延伸 TP2。没有更远且合理的结构目标就 hold�
 - 移动止损（盈利后慢慢上移，不要过早/过频把赢单砍成小赚）：
   * 只有浮盈达到 {TRAIL_START_PROFIT_R}R 后才移动止损：浮盈 {TRAIL_START_PROFIT_R}R 时可把止损移到入场价保本；
   * 之后随浮盈扩大慢慢锁利，始终给现价留至少 {TRAIL_BUFFER_R}R 的回撤缓冲：浮盈 1.0R 时新止损最多锁 0.5R、浮盈 1.5R 时最多锁 1.0R（多单新止损 ≤ 入场价 + (浮盈−{TRAIL_BUFFER_R}R)，空单方向相反）；你直接按这个上限报即可，报得比上限还紧时程序会自动夹到上限再执行；
-  * 每次移动至少上移 {TRAIL_MIN_STEP_R}R 才值得改，不要每根 K 线挪一点点；浮盈不足门槛、或夹到上限后仍不足步长的 modify 会被程序直接拒绝；
+  * 每次移动至少上移 {TRAIL_MIN_STEP_R}R 才值得改，不要每根 K 线挪一点点；浮盈不足门槛的 modify 会被程序直接拒绝；报得比上限还紧时程序自动夹到上限，夹紧后只要比原止损多锁 ≥{TRAIL_CLAMP_MIN_STEP_R}R 就会生效；
   * 新止损优先放在最近摆动低/高点之外，但必须符合上面的浮盈门槛与缓冲；只能向盈利方向移动，不能放宽、不能越过现价；
   * TP1 半仓后程序已把止损移到入场价（若已更有利则保留），之后仍按同样节奏随浮盈继续慢慢上移。
 - 减少无依据的频繁操作：不要因为单根 K 线的小背离、小十字星或轻微停顿就匆忙挂反向平仓单又撤单；没有明确的趋势破坏信号时优先 hold，也禁止用贴着现价的限价平仓单变相“微利保本”。
-- 均线走平离场：TP1 平掉半仓后，剩余半仓的止损已在入场价保本；此时如果 EMA20 走平/转弱（顺势斜率明显变小）或收盘跌回 EMA20 另一侧，说明趋势动能衰竭，程序会按收盘价平掉剩余仓位（结局“均线走平离场/跌破均线离场”）。所以 TP1 之后不要指望永远拿到 TP2，看到均线走平/跌破均线要接受提前离场。
+- 均线走平减仓（保住利润）：持仓期间不管有没有到 TP1、有没有平半仓，如果 EMA20 顺势斜率走平/转弱（≤ {EMA_FLAT_SLOPE_ATR} 个 ATR，看最近 {EMA_FLAT_LOOKBACK} 根），且当根出现**明显拒绝K线**（多单长上影且收盘在当根振幅下半区 / 空单长下影且收盘在上半区，影线 ≥ {WEAK_TRIM_REJECTION_WICK_ATR} 个 ATR）**或破结构K线**（多单收盘跌破前 {WEAK_TRIM_STRUCT_BARS} 根最低价 / 空单升破前 {WEAK_TRIM_STRUCT_BARS} 根最高价），并且当前收盘浮盈 ≥ {WEAK_TRIM_MIN_R}R：程序会先按收盘价平掉当前剩余仓位的 {WEAK_TRIM_FRAC}（每局最多一次）保住一部分利润，同时把剩余止损收到入场价保本；之后不强制全平，继续看行情——趋势恢复可继续持有，剩余仓位照常交给 TP1/TP2/移动止损/你的决策管理；若之后收盘跌回 EMA20 另一侧（已 TP1 平半仓或已减过仓），按“跌破均线离场”全平剩余。所以遇到“均线走平 + 拒绝/破结构”先接受减仓锁利，不要硬扛回吐。
 - 小周期时间管理：大周期只定趋势方向，当前周期只做小周期这一段行情。成交后第 {SMALL_TF_EXIT_BARS} 根已收盘 K 线时，若按收盘价浮盈仍低于 +{SMALL_TF_EXIT_MIN_R}R（包括亏损、横盘），程序会自动按收盘价平仓（小周期时间止损）；已经走出足够浮盈的单子才继续持有，交给移动止损/止盈。不要因为大周期趋势还在就死拿滞涨单，平掉后等待下一次小周期机会。
 
 开仓规则（仅 place_stop / place_limit，持仓后延伸止盈不重新调整盈亏比）：
@@ -568,6 +568,13 @@ def decide_system() -> str:
             .replace("{TRAIL_START_PROFIT_R}", f"{C.TRAIL_START_PROFIT_R:g}")
             .replace("{TRAIL_BUFFER_R}", f"{C.TRAIL_BUFFER_R:g}")
             .replace("{TRAIL_MIN_STEP_R}", f"{C.TRAIL_MIN_STEP_R:g}")
+            .replace("{TRAIL_CLAMP_MIN_STEP_R}", f"{C.TRAIL_CLAMP_MIN_STEP_R:g}")
+            .replace("{EMA_FLAT_SLOPE_ATR}", f"{C.EMA_FLAT_EXIT_SLOPE_ATR:g}")
+            .replace("{EMA_FLAT_LOOKBACK}", f"{C.EMA_FLAT_EXIT_LOOKBACK:g}")
+            .replace("{WEAK_TRIM_REJECTION_WICK_ATR}", f"{C.WEAK_TRIM_REJECTION_WICK_ATR:g}")
+            .replace("{WEAK_TRIM_STRUCT_BARS}", f"{C.WEAK_TRIM_STRUCT_BARS:g}")
+            .replace("{WEAK_TRIM_MIN_R}", f"{C.WEAK_TRIM_MIN_R:g}")
+            .replace("{WEAK_TRIM_FRAC}", f"{C.WEAK_TRIM_FRAC:g}")
             .replace("{SMALL_TF_EXIT_BARS}", f"{C.SMALL_TF_EXIT_BARS:g}")
             .replace("{SMALL_TF_EXIT_MIN_R}", f"{C.SMALL_TF_EXIT_MIN_R:g}")
             .replace("{PENDING_CANCEL_BARS}", f"{C.PENDING_CANCEL_BARS:g}")
@@ -740,6 +747,8 @@ def state_to_text(state) -> str:
         text = (f"持仓: {p.side} 入场{fmt_price(p.entry)} 止损{fmt_price(p.sl)} "
                 f"tp1={fmt_price(p.tp1)} tp2={fmt_price(p.tp2)} "
                 f"{'(TP1已平半仓，剩半仓止损可向盈利方向移动，可延伸TP2' + close_note + ')' if p.half_closed else '(止损可向盈利方向移动、不能放宽；TP1 平半仓后会自动移到入场价；可延伸TP1或TP2' + close_note + ')'}")
+        if getattr(p, "trimmed", False):
+            text += f"；已按均线走平信号减仓（累计已平 {p.closed_fraction * 100:.0f}%，剩余止损保本）"
         if state.pending is not None and state.pending.side != p.side:
             o = state.pending
             text += (f"\n已挂反向平仓单: {o.kind} {o.side} 触发价{fmt_price(o.entry)}"

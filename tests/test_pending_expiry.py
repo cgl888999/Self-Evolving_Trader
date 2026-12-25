@@ -68,6 +68,8 @@ def test_replace_pending_resets_age(monkeypatch):
 def test_reverse_exit_order_is_not_expired_while_holding(monkeypatch):
     """持仓期间的反向平仓触发单不属于“空仓开仓挂单”，不按 8 根自动撤。"""
     monkeypatch.setattr(C, "ENTRY_FILTER_ENABLED", False)
+    monkeypatch.setattr(C, "EMA_FLAT_EXIT_ENABLED", False)   # 本测试只测挂单超时，别被均线离场收尾
+    monkeypatch.setattr(C, "SMALL_TF_EXIT_ENABLED", False)
     df = _df()
     dec = _Decider(E.BarDecision("place_stop", "sell", 80.0, 0.0, 0.0, 0.0))  # 持仓后转反向平仓单
     r = E.EpisodeRunner(dec, "exp3", use_ticks=False)

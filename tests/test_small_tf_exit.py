@@ -38,6 +38,7 @@ def _runner_with_position(df, j=0, entry=100.0, sl=95.0, tp1=150.0, tp2=160.0, s
 
 def test_stale_trade_exits_at_n_bars_when_profit_below_min(monkeypatch):
     monkeypatch.setattr(C, "SMALL_TF_EXIT_ENABLED", True)
+    monkeypatch.setattr(C, "EMA_FLAT_EXIT_ENABLED", False)   # 本文件只测时间止损
     monkeypatch.setattr(C, "SMALL_TF_EXIT_BARS", 5)
     monkeypatch.setattr(C, "SMALL_TF_EXIT_MIN_R", 0.25)
     monkeypatch.setattr(C, "SMALL_TF_HARD_EXIT_BARS", 0)
@@ -55,6 +56,7 @@ def test_stale_trade_exits_at_n_bars_when_profit_below_min(monkeypatch):
 
 def test_trade_above_min_profit_keeps_running(monkeypatch):
     monkeypatch.setattr(C, "SMALL_TF_EXIT_ENABLED", True)
+    monkeypatch.setattr(C, "EMA_FLAT_EXIT_ENABLED", False)   # 本文件只测时间止损
     monkeypatch.setattr(C, "SMALL_TF_EXIT_BARS", 5)
     monkeypatch.setattr(C, "SMALL_TF_EXIT_MIN_R", 0.25)
     monkeypatch.setattr(C, "SMALL_TF_HARD_EXIT_BARS", 0)
@@ -70,6 +72,7 @@ def test_trade_above_min_profit_keeps_running(monkeypatch):
 
 def test_hard_hold_limit_can_be_enabled(monkeypatch):
     monkeypatch.setattr(C, "SMALL_TF_EXIT_ENABLED", True)
+    monkeypatch.setattr(C, "EMA_FLAT_EXIT_ENABLED", False)   # 本文件只测时间止损
     monkeypatch.setattr(C, "SMALL_TF_EXIT_BARS", 0)
     monkeypatch.setattr(C, "SMALL_TF_HARD_EXIT_BARS", 3)
     df = _df([100.0, 102.0, 102.0, 102.0, 102.0])
@@ -78,3 +81,34 @@ def test_hard_hold_limit_can_be_enabled(monkeypatch):
         r.feed(df, j)
     assert r.done and r.ep.outcome == "小周期持仓上限"
     assert abs(r.ep.result_R - 0.4) < 1e-9
+
+
+def test_time_stop_fires_when_age_skips_past_n(monkeypatch):
+    """重启/补行情导致 age 从 <N 直接跳过 N：在首次到达 age>=N 时补检一次，不能永远漏掉。"""
+    monkeypatch.setattr(C, "SMALL_TF_EXIT_ENABLED", True)
+    monkeypatch.setattr(C, "EMA_FLAT_EXIT_ENABLED", False)
+    monkeypatch.setattr(C, "SMALL_TF_EXIT_BARS", 5)
+    monkeypatch.setattr(C, "SMALL_TF_EXIT_MIN_R", 0.25)
+    monkeypatch.setattr(C, "SMALL_TF_HARD_EXIT_BARS", 0)
+    df = _df([100.0] + [100.5] * 8)       # 浮盈 0.1R < 0.25R
+    r = _runner_with_position(df)
+    # 直接在第 7 根（age=7 > 5）才处理，模拟年龄跳过 5
+    assert r._small_tf_time_exit(df, 7)
+    assert r.done and r.ep.outcome == "小周期时间止损"
+
+
+def test_time_stop_checks_only_once_after_n(monkeypatch):
+    """到达第 N 根时已达标（>=MIN_R）→ 记为已检查，之后回落到门槛下也不再触发（保持一次性口径）。"""
+    monkeypatch.setattr(C, "SMALL_TF_EXIT_ENABLED", True)
+    monkeypatch.setattr(C, "EMA_FLAT_EXIT_ENABLED", False)
+    monkeypatch.setattr(C, "SMALL_TF_EXIT_BARS", 5)
+    monkeypatch.setattr(C, "SMALL_TF_EXIT_MIN_R", 0.25)
+    monkeypatch.setattr(C, "SMALL_TF_HARD_EXIT_BARS", 0)
+    df = _df([100.0, 100.5, 100.5, 100.5, 100.5, 102.0, 100.5, 100.5])  # 第5根 0.4R >= 0.25R，第6根 0.1R
+    r = _runner_with_position(df)
+    for j in range(1, 6):
+        r.feed(df, j)
+    assert not r.done and r.state.position is not None
+    assert r.state.position.time_exit_checked is True
+    r.feed(df, 6)
+    assert not r.done and r.state.position is not None

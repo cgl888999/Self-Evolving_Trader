@@ -14,7 +14,7 @@
   const CYCLE_COLOR = { "极速上涨": "#34f5c8", "极速下跌": "#ff5c7a", "上涨通道": "#4ade80",
                         "下跌通道": "#f87171", "震荡区间": "#a78bfa" };
   const ACT = { hold: "不动", place_stop: "挂突破单", place_limit: "挂限价单", cancel: "撤单",
-                modify: "改止损/止盈", close: "平仓", filled: "成交", tp1_partial: "TP1平半仓", auto_exit: "出场" };
+                modify: "改止损/止盈", close: "平仓", filled: "成交", tp1_partial: "TP1平半仓", auto_exit: "出场", auto_trim: "减仓" };
   const EVT = { init_zone: "给出区间", rezone: "换区间", skip: "跳过", expire: "挂单超时撤单" };
 
   const pad = n => String(n).padStart(2, "0");
@@ -274,6 +274,7 @@
         ev.push({ t: st.t, type: "cancel", text: "撤单" });
       else if (st.action === "filled") ev.push({ t: st.t, type: "fill", text: "成交" });
       else if (st.action === "tp1_partial") ev.push({ t: st.t, type: "tp1", text: "TP1半仓" });
+      else if (st.action === "auto_trim") ev.push({ t: st.t, type: "tp1", text: "减仓" });
       else if (st.action === "auto_exit") ev.push({ t: st.t, type: "exit", text: st.outcome || "出场" });
     }
     chartEvents = ev;
@@ -1045,7 +1046,7 @@
     }
     let cls = "b-hold";
     if (a === "place_stop" || a === "place_limit") cls = st.side === "buy" ? "b-buy" : "b-sell";
-    else if (a === "filled") cls = "b-fill"; else if (a === "tp1_partial") cls = "b-tp1"; else if (a === "auto_exit") cls = "b-exit";
+    else if (a === "filled") cls = "b-fill"; else if (a === "tp1_partial") cls = "b-tp1"; else if (a === "auto_trim") cls = "b-tp1"; else if (a === "auto_exit") cls = "b-exit";
     else if (a === "cancel") cls = "b-cancel";
     else if (a === "modify") cls = "b-order";
     else if (a === "close") cls = "b-exit";

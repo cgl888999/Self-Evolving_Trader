@@ -106,6 +106,16 @@ class Position:
     tp1_settled_at: int | None = None # 盘中实时触发 TP1 平半仓的时间戳
     pre_be_sl: float | None = None    # 保本（移到入场价）之前的原始止损，TP1 当根仍用它
     be_armed_t: int | None = None     # 保本起始生效的 K 线开盘时间（TP1 所在那根）
+    time_exit_checked: bool = False   # 小周期时间止损是否已在到达/越过第 N 根时检查过（防漏检）
+    closed_frac: float = 0.0          # 已平掉的原始仓位比例（TP1 半仓 0.5、均线走平减仓等累计）
+    trimmed: bool = False             # 是否已因“均线走平+拒绝/破结构”减过仓
+
+    @property
+    def closed_fraction(self) -> float:
+        """已平仓位比例；兼容旧存档/测试里手工只设 half_closed=True 的情况（按 0.5 算）。"""
+        if self.closed_frac > 0:
+            return min(1.0, float(self.closed_frac))
+        return 0.5 if self.half_closed else 0.0
 
 
 @dataclass
@@ -344,7 +354,11 @@ def _do_half_tp1(pos: Position, *, bar_time: int | None = None,
     """
     risk = pos.initial_risk or abs(pos.entry - pos.sl)
     rr1 = abs(pos.tp1 - pos.entry) / risk if risk > 0 else 0.0
-    pos.realized_R += 0.5 * rr1
+    # TP1 平掉“当前剩余仓位的一半”：没减过仓时就是原仓位 50%；若之前均线走平减过仓，
+    # 再平剩余的一半（累计比例记在 closed_frac，_final_R 按比例结算）。
+    frac = 0.5 * max(0.0, 1.0 - pos.closed_fraction)
+    pos.realized_R += frac * rr1
+    pos.closed_frac = min(1.0, pos.closed_fraction + frac)
     pos.half_closed = True
     if bar_time is not None and pos.tp1_t is None:
         pos.tp1_t = int(bar_time)
@@ -773,8 +787,11 @@ class EpisodeRunner:
             limit_bars = int(getattr(C, "PENDING_CANCEL_BARS", 8) or 0)
             if limit_bars > 0 and self._pending_age_bars(j) >= limit_bars:
                 self._expire_pending(j, bar_time, limit_bars)
-        # 均线走平/跌回均线：TP1 后趋势动能衰竭，按收盘价平掉剩余仓位。
-        if st.position is not None and self._ema_flat_exit(df, j):
+        # 均线走平 + 拒绝/破结构K线：先减仓一部分保住利润（再看行情决定继续持有或全平）。
+        if st.position is not None and self._weak_signal_trim(df, j):
+            return
+        # 已平半仓/已减仓后收盘跌回均线另一侧：全平剩余。
+        if st.position is not None and self._ema_lose_exit(df, j):
             return
         # 小周期时间管理：持仓到期仍没有走出最低浮盈 -> 按收盘价离场，换下一次小周期机会。
         if st.position is not None and self._small_tf_time_exit(df, j):
@@ -931,7 +948,14 @@ class EpisodeRunner:
         direction = 1 if p.side == "buy" else -1
         profit_r = direction * (close - p.entry) / risk if risk > 0 else 0.0
         min_r = float(getattr(C, "SMALL_TF_EXIT_MIN_R", 0.25) or 0.0)
-        stale_due = bars > 0 and age == bars and profit_r < min_r - 1e-9
+        # 到达/越过第 N 根时检查一次；用 age>=bars + 已检查标记，而不是 age==bars：
+        # 重启恢复、补抓行情或 already_filled 提前返回都可能让 age 跳过 N，原来是漏检后就永不触发。
+        stale_due = False
+        if bars > 0 and age >= bars and not bool(getattr(p, "time_exit_checked", False)):
+            if profit_r < min_r - 1e-9:
+                stale_due = True
+            else:
+                p.time_exit_checked = True      # 达标不触发，之后也不再复查
         hard_due = hard > 0 and age >= hard
         if not (stale_due or hard_due):
             return False
@@ -944,37 +968,120 @@ class EpisodeRunner:
         self._finish_auto_exit(j, bar, close, outcome)
         return True
 
-    def _ema_flat_exit(self, df, j) -> bool:
-        """均线走平/跌回均线离场：TP1 已平半仓后，EMA20 走平或价格收回均线另一侧 → 按收盘价平掉剩余仓位。"""
-        if not getattr(C, "EMA_FLAT_EXIT_ENABLED", True):
+    def _weak_signal_trim(self, df, j) -> bool:
+        """均线走平 + 明显拒绝K线/破结构K线 → 先按收盘价减仓一部分保住利润（每局最多一次）。
+
+        触发三条同时满足（不管有没有到 TP1）：
+        - EMA20 顺势斜率走平/转弱（<= EMA_FLAT_EXIT_SLOPE_ATR，看 EMA_FLAT_EXIT_LOOKBACK 根）；
+        - 明显拒绝K线（长上/下影 + 收盘回到逆势半边）或破结构K线（收盘跌破前 N 根低点/升破前高）；
+        - 当前收盘浮盈 >= WEAK_TRIM_MIN_R（只在有浮盈时保护利润）。
+        动作：平掉当前剩余仓位的 WEAK_TRIM_FRAC（默认 50%），剩余止损收到入场价保本；
+        之后不强制全平，剩余仓位继续由 TP1/TP2/移动止损/AI 决策/跌破均线离场管理。
+        """
+        if not getattr(C, "EMA_FLAT_EXIT_ENABLED", True) or not getattr(C, "WEAK_TRIM_ENABLED", True):
             return False
         st = self.state
         p = st.position
         if p is None or self.ep is None:
             return False
-        if getattr(C, "EMA_FLAT_EXIT_REQUIRE_HALF", True) and not p.half_closed:
+        if getattr(C, "WEAK_TRIM_ONCE", True) and getattr(p, "trimmed", False):
             return False
         look = int(getattr(C, "EMA_FLAT_EXIT_LOOKBACK", 5) or 5)
+        sbars = max(1, int(getattr(C, "WEAK_TRIM_STRUCT_BARS", 3) or 3))
+        need = max(look, sbars)
         try:
-            if "ema20" not in df.columns or j - look < 0 or j >= len(df):
+            if "ema20" not in df.columns or "atr" not in df.columns or j - need < 0 or j >= len(df):
                 return False
+            row = df.iloc[j]
+            o, h, l, c = (float(row["open"]), float(row["high"]),
+                          float(row["low"]), float(row["close"]))
             ema_now = float(df["ema20"].iloc[j])
             ema_prev = float(df["ema20"].iloc[j - look])
-            close = float(df["close"].iloc[j])
-            atr = float(df["atr"].iloc[j]) if "atr" in df.columns else 0.0
+            atr = float(df["atr"].iloc[j])
         except Exception:
             return False
-        if not all(math.isfinite(x) for x in (ema_now, ema_prev, close)) or atr <= 0:
+        if not all(math.isfinite(x) for x in (o, h, l, c, ema_now, ema_prev, atr)) or atr <= 0:
+            return False
+        risk = float(getattr(p, "initial_risk", 0) or st.risk or 0)
+        if risk <= 0:
             return False
         direction = 1 if p.side == "buy" else -1
+        profit_r = direction * (c - p.entry) / risk
+        if profit_r < float(getattr(C, "WEAK_TRIM_MIN_R", 0.3) or 0.0) - 1e-9:
+            return False
         slope_atr = direction * (ema_now - ema_prev) / atr
         flat = slope_atr <= float(getattr(C, "EMA_FLAT_EXIT_SLOPE_ATR", 0.1) or 0.0) + 1e-9
-        lost = bool(getattr(C, "EMA_FLAT_EXIT_LOSE_EMA", True)) and direction * (close - ema_now) < 0
-        if not (flat or lost):
+        if not flat:
             return False
-        outcome = "均线走平离场" if flat else "跌破均线离场"
+        wick_atr = float(getattr(C, "WEAK_TRIM_REJECTION_WICK_ATR", 0.5) or 0.0)
+        rng = h - l
+        rej = False
+        if rng > 1e-12 and wick_atr > 0:
+            if direction > 0:
+                wick = h - max(o, c)
+                rej = wick >= wick_atr * atr - 1e-9 and c <= l + 0.5 * rng + 1e-9
+            else:
+                wick = min(o, c) - l
+                rej = wick >= wick_atr * atr - 1e-9 and c >= l + 0.5 * rng - 1e-9
+        sb = False
+        try:
+            prev = df.iloc[j - sbars:j]
+            if direction > 0:
+                sb = c < float(prev["low"].min()) - 1e-9
+            else:
+                sb = c > float(prev["high"].max()) + 1e-9
+        except Exception:
+            sb = False
+        if not (rej or sb):
+            return False
+        frac_cfg = float(getattr(C, "WEAK_TRIM_FRAC", 0.5) or 0.0)
+        remaining = max(0.0, 1.0 - p.closed_fraction)
+        close_frac = min(remaining, frac_cfg * remaining)
+        if close_frac <= 1e-9:
+            return False
+        p.realized_R += close_frac * (direction * (c - p.entry) / risk)
+        p.closed_frac = min(1.0, p.closed_fraction + close_frac)
+        p.trimmed = True
+        # 先保住已落袋的利润：剩余仓位止损收到入场价保本（已有更有利的止损则保留）
+        if direction > 0:
+            p.sl = max(p.sl, p.entry)
+        else:
+            p.sl = min(p.sl, p.entry)
+        label = "均线走平+拒绝K线减仓" if rej else "均线走平+破结构减仓"
+        dec = BarDecision("auto_trim", side=p.side,
+                          reason=f"{label}：收盘浮盈 {profit_r:.2f}R，按收盘价减仓 "
+                                 f"{close_frac * 100:.0f}% 保住利润，剩余止损收到入场价保本。")
+        extra = {"applied": True, "outcome": label, "trim_frac": round(close_frac, 4),
+                 "exit": c, "realized_R": round(p.realized_R, 4)}
+        self.ep.steps.append(_snap(j, df.iloc[j], st, dec, extra=extra))
+        return True
+
+    def _ema_lose_exit(self, df, j) -> bool:
+        """跌破均线离场：已 TP1 平半仓或已减过仓（有利润保护）后，收盘跌回 EMA20 另一侧 → 全平剩余。"""
+        if not getattr(C, "EMA_FLAT_EXIT_ENABLED", True):
+            return False
+        if not getattr(C, "EMA_FLAT_EXIT_LOSE_EMA", True):
+            return False
+        st = self.state
+        p = st.position
+        if p is None or self.ep is None:
+            return False
+        if not (p.half_closed or getattr(p, "trimmed", False)):
+            return False
+        try:
+            if "ema20" not in df.columns or j < 0 or j >= len(df):
+                return False
+            ema_now = float(df["ema20"].iloc[j])
+            close = float(df["close"].iloc[j])
+        except Exception:
+            return False
+        if not (math.isfinite(ema_now) and math.isfinite(close)):
+            return False
+        direction = 1 if p.side == "buy" else -1
+        if direction * (close - ema_now) >= 0:
+            return False
         st.pending = None
-        self._finish_auto_exit(j, df.iloc[j], close, outcome)
+        self._finish_auto_exit(j, df.iloc[j], close, "跌破均线离场")
         return True
 
     def _close_blocked(self, st, df, j, bar) -> str:
@@ -1237,8 +1344,18 @@ def _apply_decision(dec: BarDecision, state: EpisodeState, ref_price: float | No
                                               f'已夹到上限')
                                 sl_new = clamped_sl
                                 locked_new = clamped_lock
-                            if locked_new - locked_old < step_r - 1e-9:
-                                trail_err = (f'每次移动至少 {step_r:g}R'
+                            # 被夹紧后的止损不再要求 0.25R 大步长：只要比现有止损多锁
+                            # 至少 TRAIL_CLAMP_MIN_STEP_R（默认 0.05R）就生效，避免 AI 只
+                            # 多报一点点就被整单拒绝、止损失去上移机会（m40_0007/m26_0014）。
+                            min_step = step_r
+                            if clamp_note:
+                                clamp_step_r = float(getattr(C, 'TRAIL_CLAMP_MIN_STEP_R', 0.05) or 0.0)
+                                min_step = min(step_r, clamp_step_r)
+                            if locked_new - locked_old < min_step - 1e-9:
+                                step_text = (f'每次移动至少 {step_r:g}R'
+                                             if not clamp_note or min_step >= step_r - 1e-9
+                                             else f'每次移动至少 {step_r:g}R（夹到上限后至少 {min_step:g}R 即可）')
+                                trail_err = (f'{step_text}'
                                              f'（本次仅 {locked_new - locked_old:.2f}R）'
                                              + (f'；{clamp_note}' if clamp_note else ''))
                 if trail_err:
@@ -1270,10 +1387,10 @@ def _apply_decision(dec: BarDecision, state: EpisodeState, ref_price: float | No
 
 
 def _final_R(pos: Position, exit_px: float, risk: float, outcome: str) -> float:
-    """总 R。半仓口径：
-    - 未平半仓就止损/保本出场：全仓按 exit_px 算。
-    - 已平半仓（tp1 命中）：realized_R(0.5*rr1) + 剩半仓 0.5 * 剩仓 R。
-    """
+    """总 R。按已平仓位比例口径：
+    - 未平过任何仓位：全仓按 exit_px 算；
+    - 已平过一部分（TP1 半仓 / 均线走平减仓）：realized_R（各次已平部分按当时价格累计）
+      + 剩余比例 × 剩余仓位的 R。"""
     if risk <= 0:
         return 0.0
 
@@ -1282,10 +1399,10 @@ def _final_R(pos: Position, exit_px: float, risk: float, outcome: str) -> float:
             return (px - pos.entry) / risk
         return (pos.entry - px) / risk
 
-    if not pos.half_closed:
+    closed = pos.closed_fraction
+    if closed <= 0:
         return leg_R(exit_px)
-    # 已平半仓：前半仓已记 realized_R；剩半仓按 exit_px
-    return pos.realized_R + 0.5 * leg_R(exit_px)
+    return pos.realized_R + max(0.0, 1.0 - closed) * leg_R(exit_px)
 
 
 def _snap(j, bar, state, dec: BarDecision, extra=None):

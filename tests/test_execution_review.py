@@ -159,6 +159,38 @@ class ExecutionReviewTests(unittest.TestCase):
         self.assertIn('夹到上限', dec.reason)
         self.assertEqual(st.risk, 5.0)
 
+    def test_clamped_trail_allows_small_improvement(self):
+        """被夹到上限的移损不再要求 0.25R 步长：只要比现有止损多锁 ≥0.05R 就生效。"""
+        p = E.Position('buy', 100.0, 95.0, 106.0, 110.0, initial_risk=5.0)
+        st = E.EpisodeState(position=p, risk=5.0)
+        # 先锁到 0.5R（102.5）
+        dec = E.BarDecision('modify', sl=102.5)
+        E._apply_decision(dec, st, ref_price=105.0)
+        self.assertEqual(p.sl, 102.5)
+        # 浮盈 1.12R（现价 105.6）：请求 105.5（锁 1.1R）超上限 0.62R → 夹到 103.10；
+        # 比现有 0.5R 多 0.12R（<0.25R，但 ≥0.05R）→ 仍然生效
+        dec = E.BarDecision('modify', sl=105.5)
+        E._apply_decision(dec, st, ref_price=105.6)
+        self.assertAlmostEqual(p.sl, 103.10, places=6)
+        self.assertAlmostEqual(dec.sl, 103.10, places=6)
+        self.assertIn('夹到上限', dec.reason)
+        # 浮盈 1.16R（105.8）：夹到 103.30（+0.04R < 0.05R）→ 拒绝
+        dec = E.BarDecision('modify', sl=104.8)
+        E._apply_decision(dec, st, ref_price=105.8)
+        self.assertAlmostEqual(p.sl, 103.10, places=6)
+        self.assertEqual(dec.sl, 0)
+        self.assertIn('每次移动至少', dec.reason)
+        self.assertIn('夹到上限后至少 0.05R 即可', dec.reason)
+        # 浮盈 1.20R（106.0）：夹到 103.50（+0.08R ≥ 0.05R）→ 生效
+        dec = E.BarDecision('modify', sl=105.0)
+        E._apply_decision(dec, st, ref_price=106.0)
+        self.assertAlmostEqual(p.sl, 103.50, places=6)
+        # 浮盈 1.22R（106.1）：夹到 103.60（+0.02R < 0.05R）→ 拒绝
+        dec = E.BarDecision('modify', sl=105.1)
+        E._apply_decision(dec, st, ref_price=106.1)
+        self.assertAlmostEqual(p.sl, 103.50, places=6)
+        self.assertIn('每次移动至少', dec.reason)
+
     def test_only_tp2_can_move_after_half_exit(self):
         ep = replay([place(), E.BarDecision('modify', sl=100, tp1=106, tp2=110)],
                     [(99, 101, 98, 100), (100, 106, 99, 105), (105, 108, 101, 107),

@@ -16,6 +16,7 @@ from web import live
 def market(tmp_path, monkeypatch):
     monkeypatch.setattr(C, 'ENTRY_FILTER_ENABLED', False)   # 合成行情不满足入场过滤
     monkeypatch.setattr(C, 'SMALL_TF_EXIT_ENABLED', False)  # 聚焦重启恢复，不让小周期时间止损改写持仓状态
+    monkeypatch.setattr(C, 'EMA_FLAT_EXIT_ENABLED', False)  # 聚焦重启恢复，不让均线走平离场改写持仓状态
     monkeypatch.setattr(live, 'LIVE_EP_DIR', tmp_path / 'episodes')
     monkeypatch.setattr(live, 'LIVE_CARDS_DIR', tmp_path / 'live_cards')
     monkeypatch.setattr(C, 'CARDS_DIR', tmp_path / 'cards')

@@ -241,18 +241,30 @@ ENTRY_RANGE_MIN_WIDTH_ATR = 1.2
 # 移动止损/止盈拿。依据 episodes_live 复盘：37 笔保留单中 N=10/0.25R 可把胜率 54%→62%、
 # 总R +10.49→+13.11R、最大回撤 -4.69→-3.34R；硬性最多持仓 N 根会砍掉大趋势盈利单，
 # 因此默认只做“到期不达标离场”，硬上限 SMALL_TF_HARD_EXIT_BARS 默认 0 关闭。
-# 均线走平离场：TP1 已平半仓后（剩半仓止损在入场价），若 EMA20 斜率走平/转弱，
-# 或收盘重新跌回 EMA20 另一侧，说明趋势动能衰竭，按收盘价平掉剩余半仓，不等回撤到入场价。
-# 复盘（历史 125 笔、当前规则 53 笔）：53 笔 32 胜、总 R 20.32 → 32 胜、总 R 21.30R，
-# 盈亏比 1.55→1.59，回撤不变；只改 6 笔且全部是少亏或多拿。
-EMA_FLAT_EXIT_ENABLED = True
+# 均线走平 + 确认信号 → 只减仓一部分（先保住一部分利润），再看行情决定继续持有还是全平。
+# 触发（三条同时，不管有没有到 TP1）：
+# 1) EMA20 顺势斜率走平/转弱：最近 EMA_FLAT_EXIT_LOOKBACK 根斜率 <= EMA_FLAT_EXIT_SLOPE_ATR 个 ATR；
+# 2) 明显拒绝K线 或 破结构K线：多单上影 >= WEAK_TRIM_REJECTION_WICK_ATR 个 ATR 且收盘在当根振幅
+#    下半区；或收盘跌破前 WEAK_TRIM_STRUCT_BARS 根最低价（空单镜像：下影+收上半区 / 升破前高）；
+# 3) 当前收盘浮盈 >= WEAK_TRIM_MIN_R（只在有浮盈时保护利润，浮亏时不动）；
+# 动作：按收盘价平掉当前剩余仓位的 WEAK_TRIM_FRAC（默认 50%），剩余止损收到入场价保本；
+# 每局最多减仓一次（WEAK_TRIM_ONCE），之后剩余仓位继续按 TP1/TP2/移动止损/AI 决策管理；
+# 若之后收盘跌回 EMA20 另一侧（已 TP1 平半仓或已减仓过），按“跌破均线离场”全平。
+# 回放（HTF 过滤后 50 笔，wick0.5ATR/前3根结构/min0.3R/减剩余50%）：6 笔触发，胜率 72%→72%、
+# 总R 33.14→32.62R、盈亏比 1.55→1.53、最大单亏 -1R 不变（基本中性，远好于“走平就直接全平”）。
+EMA_FLAT_EXIT_ENABLED = True        # EMA 相关自动出场总开关（减仓 + 跌破均线全平）
 EMA_FLAT_EXIT_SLOPE_ATR = 0.1       # 顺势 EMA20 最近5根斜率 <= 该 ATR 倍数视为走平
 EMA_FLAT_EXIT_LOOKBACK = 5
-EMA_FLAT_EXIT_REQUIRE_HALF = True   # True=只在 TP1 平半仓后启用（避免砍掉没走出来的整仓）
-EMA_FLAT_EXIT_LOSE_EMA = True       # 收盘回落到 EMA20 另一侧也触发
+WEAK_TRIM_ENABLED = True
+WEAK_TRIM_ONCE = True               # 每局只减仓一次（之后看行情/AI/其他规则决定继续或全平）
+WEAK_TRIM_MIN_R = 0.3               # 收盘浮盈至少这么多 R 才考虑减仓（保住的是利润）
+WEAK_TRIM_FRAC = 0.5                # 减掉当前剩余仓位的比例
+WEAK_TRIM_REJECTION_WICK_ATR = 0.5  # 明显拒绝K线：影线至少这么大（ATR 倍数）+ 收盘回到逆势半边
+WEAK_TRIM_STRUCT_BARS = 3           # 破结构K线：收盘跌破前 N 根最低价（空头升破前 N 根最高价）
+EMA_FLAT_EXIT_LOSE_EMA = True       # 已 TP1 平半仓/已减仓后，收盘跌回 EMA20 另一侧 → 全平剩余
 
 SMALL_TF_EXIT_ENABLED = True
-SMALL_TF_EXIT_BARS = 15          # 成交后第 N 根已收盘 K 线检查一次（原 10 → 15）
+SMALL_TF_EXIT_BARS = 15          # 成交后到达/越过第 N 根已收盘 K 线时检查一次（原 10 → 15）
 SMALL_TF_EXIT_MIN_R = 0.5        # 到期时收盘浮盈 < 0.5R 就离场；>= 0.5R 留给移动止损/止盈（原 0.25）
 SMALL_TF_HARD_EXIT_BARS = 0      # 可选硬性持仓上限（根数，0=不限制）
 
@@ -273,6 +285,10 @@ SYMBOL_ATR_RULES_ENABLED = True
 TRAIL_START_PROFIT_R = 0.5
 TRAIL_BUFFER_R = 0.5
 TRAIL_MIN_STEP_R = 0.25
+# 被“超过上限”夹紧后的最小有效提升：AI 报得比上限还紧时程序夹到 max_lock，
+# 只要比现有止损多锁 ≥ 该值就生效（不再要求 0.25R 步长，否则 m40_0007 只差 0.13R、
+# m26_0014 只差 0.06R 会被整单拒掉，止损失去一次上移机会、利润回吐）。
+TRAIL_CLAMP_MIN_STEP_R = 0.05
 
 # 空仓开仓挂单超过这么多根已收盘 K 线还没触发 → 程序自动撤单（0 = 不自动撤）。
 # 只清理空仓的开仓挂单；持仓期间的反向平仓触发单不按这条撤。
